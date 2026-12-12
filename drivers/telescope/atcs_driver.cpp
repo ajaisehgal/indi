@@ -22,6 +22,7 @@
 #include "atcl_commands.h"
 #include "atcl_format.h"
 #include "atcl_settings_file.h"
+#include "atcl_steps.h"
 #include "atcs_version.h"
 
 #include <connectionplugins/connectionserial.h>
@@ -52,6 +53,27 @@ constexpr const char *TAB_STATUS = "ATCS Status";
 bool isYes(const std::string &text)
 {
     return atcl::iequals(text, "Yes");
+}
+
+std::string formatStepsDelta(const char *axis, long long from, long long to)
+{
+    const double pct = from == 0 ? 0.0
+                       : (static_cast<double>(to) - static_cast<double>(from)) * 100.0 / static_cast<double>(from);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "%s %.0f -> %.0f (%+.3f%%)", axis,
+                  static_cast<double>(from), static_cast<double>(to), pct);
+    return buf;
+}
+
+const atcl::SetupField *stepsField(int axis)
+{
+    const char *element = axis == 0 ? "STEPS_X" : "STEPS_Y";
+    for (int i = 0; i < atcl::kSetupFieldCount; ++i)
+    {
+        if (std::strcmp(atcl::kSetupFields[i].element, element) == 0)
+            return &atcl::kSetupFields[i];
+    }
+    return nullptr;
 }
 
 const char *trackNameForIndex(int index)
@@ -343,6 +365,20 @@ bool ATCS::updateProperties()
         VerifyActionSP.fill(dev, "ATCS_VERIFY_ACTION", "Verify Answer", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         VerifyTimeoutNP[0].fill("TIMEOUT", "Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
         VerifyTimeoutNP.fill(dev, "ATCS_VERIFY_TIMEOUT", "Verify Timeout", TAB_ATCS, IP_RW, 60, IPS_IDLE);
+        /* Writable steps/rev. ATCS_MOTOR_VALUES still shows the controller count, but a write
+           there is put back: MSsx/MSsy go out only from this property, after Verify Answer. */
+        const double stepsNowX = setupValue_[0] > 0.0 ? setupValue_[0] : atcl::parseNumber(stepsX_).value_or(0);
+        const double stepsNowY = setupValue_[1] > 0.0 ? setupValue_[1] : atcl::parseNumber(stepsY_).value_or(0);
+        StepsPerRevNP[0].fill("STEPS_X", "Steps/rev X", "%.0f", 1000, 99999998, 1, stepsNowX);
+        StepsPerRevNP[1].fill("STEPS_Y", "Steps/rev Y", "%.0f", 1000, 99999998, 1, stepsNowY);
+        StepsPerRevNP.fill(dev, "ATCS_STEPS_PER_REV", "Steps per Revolution", TAB_ATCS, IP_RW, 60, IPS_IDLE);
+        /* Positive means the mount tracks FAST (stars drift east; solved RA increases
+           relative to expected). Fraction is used only when that axis's arcsec/min is 0. */
+        DriftTrimNP[0].fill("DRIFT_X", "RA/X \"/min (+ tracks fast)", "%g", -2000, 2000, 0.001, 0);
+        DriftTrimNP[1].fill("DRIFT_Y", "Dec/Y \"/min (+ tracks fast)", "%g", -2000, 2000, 0.001, 0);
+        DriftTrimNP[2].fill("FRACTION_X", "RA/X fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
+        DriftTrimNP[3].fill("FRACTION_Y", "Dec/Y fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
+        DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", TAB_ATCS, IP_RW, 60, IPS_IDLE);
 
         ControllerTP[0].fill("ID", "Controller", "");
         ControllerTP.fill(dev, "ATCS_CONTROLLER", "Controller", TAB_ATCS, IP_RO, 60, IPS_IDLE);
@@ -565,6 +601,13 @@ bool ATCS::updateProperties()
         defineProperty(VerifyTextTP);
         defineProperty(VerifyActionSP);
         defineProperty(VerifyTimeoutNP);
+        defineProperty(StepsPerRevNP);
+        defineProperty(DriftTrimNP);
+        LOG_INFO("Drift trim sign: positive arcsec/min means the mount tracks FAST "
+                 "(stars drift east; solved RA increases relative to expected). "
+                 "Proposed steps/rev = round(current / (1+f)), f = drift / (15.041067 arcsec/s * 60), "
+                 "so fast tracking lowers the count. Dec/Y uses the same scale. "
+                 "Nothing is sent until Verify Answer is OK.");
         defineProperty(ControllerTP);
         defineProperty(LinkTP);
         defineProperty(MessageTP);
@@ -712,6 +755,14 @@ bool ATCS::updateProperties()
         deleteProperty(VerifyTextTP);
         deleteProperty(VerifyActionSP);
         deleteProperty(VerifyTimeoutNP);
+        deleteProperty(StepsPerRevNP);
+        deleteProperty(DriftTrimNP);
+        if (stepsConfirmLocal_)
+        {
+            stepsConfirmLocal_ = false;
+            verifyPending_ = false;
+            verifyText_.clear();
+        }
         deleteProperty(ControllerTP);
         deleteProperty(LinkTP);
         deleteProperty(MessageTP);
@@ -799,6 +850,8 @@ bool ATCS::saveConfigItems(FILE *fp)
     NetGatewayTP.save(fp);
     if (propsDefined_)
         VerifyTimeoutNP.save(fp);
+    /* Steps/rev and drift trim are not saved. A config load must not write MSsx/MSsy.
+       The controller is the source of the count; drift is a one-shot measurement. */
     return true;
 }
 
@@ -843,10 +896,17 @@ void ATCS::onAsync(const atcl::AsyncMessage &message)
     }
     if (message.kind == atcl::AsyncKind::Verify)
     {
+        if (stepsConfirmLocal_)
+        {
+            stepsConfirmLocal_ = false;
+            publishControllerSteps(IPS_IDLE);
+            LOG_WARN("Steps/rev change was dropped. The controller asked for confirmation, and that question is shown instead.");
+        }
         verifyPending_ = true;
         verifyText_ = message.text;
         verifySince_ = std::chrono::steady_clock::now();
         LOGF_WARN("ATCS is asking for confirmation: %s", message.text.c_str());
+        showVerifyPrompt();
         return;
     }
     if (message.kind == atcl::AsyncKind::Syntax)
@@ -1014,6 +1074,16 @@ bool ATCS::establish(int enterAttempts)
     /* PrimeTCS-Ui firmware 4.00.103 answers ATCL straight away, and Maestro never sends 0xB1 to it.
        Send the enter byte only when the first command gets no reply, as DOC-11 describes for ACL mode. */
     session_->setPacketSeq(false);
+    /* A link retry must not keep an unconfirmed steps/rev edit. The controller's own
+       prompt, if any, is read again below. */
+    if (stepsConfirmLocal_)
+    {
+        stepsConfirmLocal_ = false;
+        verifyPending_ = false;
+        verifyText_.clear();
+        publishControllerSteps(IPS_IDLE);
+        showVerifyPrompt();
+    }
     ExecResult seq = exec(atcl::kGetPacketSeq, "X");
     if (seq.kind == atcl::ReplyKind::Timeout)
     {
@@ -1408,6 +1478,10 @@ bool ATCS::applySetupGroup(int group, const double previous[])
         const int index = spec.begin + i;
         const double now = np[i].getValue();
         if (std::fabs(now - previous[i]) < 0.001)
+            continue;
+        /* Steps/rev are written only by ATCS_STEPS_PER_REV, after Verify Answer. */
+        if (std::strcmp(atcl::kSetupFields[index].element, "STEPS_X") == 0 ||
+                std::strcmp(atcl::kSetupFields[index].element, "STEPS_Y") == 0)
             continue;
         if (!execOk(atcl::kSetupFields[index].setMnem, formatSetupValue(atcl::kSetupFields[index], now)))
         {
@@ -2320,17 +2394,7 @@ void ATCS::publishStatus()
     TimeStatusTP.apply();
     publishGps();
 
-    if (verifyPending_)
-    {
-        VerifyTextTP[0].setText(verifyText_.c_str());
-        VerifyTextTP.setState(IPS_BUSY);
-    }
-    else
-    {
-        VerifyTextTP[0].setText("");
-        VerifyTextTP.setState(IPS_IDLE);
-    }
-    VerifyTextTP.apply();
+    showVerifyPrompt();
 
     publishUnalignedCoords();
 }
@@ -2552,10 +2616,17 @@ void ATCS::checkVerifyTimeout()
         return;
     if (std::chrono::steady_clock::now() - verifySince_ < std::chrono::seconds(verifyTimeoutSec_))
         return;
+    if (stepsConfirmLocal_)
+    {
+        LOG_WARN("Steps/rev confirmation timed out. Nothing was sent.");
+        cancelStepsProposal();
+        return;
+    }
     LOG_WARN("Verify prompt timed out. Sending Cancel. The driver never auto-confirms.");
     execOk(atcl::kVerifyCancel);
     verifyPending_ = false;
     verifyText_.clear();
+    showVerifyPrompt();
 }
 
 bool ATCS::ReadScopeStatus()
@@ -3241,6 +3312,437 @@ bool ATCS::setLedBrightness(int target)
     return true;
 }
 
+void ATCS::showVerifyPrompt()
+{
+    if (!propsDefined_)
+        return;
+    if (verifyPending_)
+    {
+        VerifyTextTP[0].setText(verifyText_.c_str());
+        VerifyTextTP.setState(IPS_BUSY);
+    }
+    else
+    {
+        VerifyTextTP[0].setText("");
+        VerifyTextTP.setState(IPS_IDLE);
+    }
+    VerifyTextTP.apply();
+}
+
+bool ATCS::stepsMotionAllowed(const char * &why) const
+{
+    if (homePhase_ != HomePhase::Idle || manualNs_ || manualWe_)
+    {
+        why = "The mount is moving. Steps/rev can change only while parked or idle, with tracking, slewing, and GoTo stopped.";
+        return false;
+    }
+    if (TrackState == SCOPE_PARKED || TrackState == SCOPE_IDLE)
+    {
+        why = nullptr;
+        return true;
+    }
+    why = "Steps/rev can change only while the mount is parked or idle. Stop tracking, slewing, and GoTo, then set the value again.";
+    return false;
+}
+
+long long ATCS::controllerSteps(int axis) const
+{
+    if (axis < 0 || axis > 1)
+        return 0;
+    double value = setupValue_[axis];
+    if (value < 1.0)
+    {
+        const std::string &text = axis == 0 ? stepsX_ : stepsY_;
+        if (auto parsed = atcl::parseInteger(text))
+            value = static_cast<double>(*parsed);
+    }
+    long long steps = 0;
+    if (!atcl::isWholeSteps(value, steps) || steps <= 0)
+        return 0;
+    return steps;
+}
+
+void ATCS::publishControllerSteps(IPState state)
+{
+    const double x = static_cast<double>(controllerSteps(0));
+    const double y = static_cast<double>(controllerSteps(1));
+    if (propsDefined_ && StepsPerRevNP.count() >= 2)
+    {
+        StepsPerRevNP[0].setValue(x);
+        StepsPerRevNP[1].setValue(y);
+        StepsPerRevNP.setState(state);
+        StepsPerRevNP.apply();
+    }
+    if (propsDefined_ && MotorNP.count() >= 2)
+    {
+        MotorNP[0].setValue(x);
+        MotorNP[1].setValue(y);
+        MotorNP.apply();
+    }
+    if (propsDefined_ && MotorValuesNP.count() >= 2)
+    {
+        MotorValuesNP[0].setValue(x);
+        MotorValuesNP[1].setValue(y);
+        MotorValuesNP.apply();
+    }
+}
+
+void ATCS::clearDriftInput(IPState state)
+{
+    if (DriftTrimNP.count() < 4)
+        return;
+    for (int i = 0; i < 4; ++i)
+        DriftTrimNP[i].setValue(0);
+    DriftTrimNP.setState(state);
+    if (propsDefined_)
+        DriftTrimNP.apply();
+}
+
+bool ATCS::controllerVerifyBlocksSteps()
+{
+    if (verifyPending_ && !stepsConfirmLocal_)
+    {
+        LOG_ERROR("Steps/rev not changed. Answer the controller's verify prompt on the ATCS tab first.");
+        return true;
+    }
+    return false;
+}
+
+void ATCS::showStepsProposal()
+{
+    if (!propsDefined_ || StepsPerRevNP.count() < 2)
+        return;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        const long long shown = stepsProposedAxis_[axis] ? stepsProposed_[axis] : stepsHeld_[axis];
+        StepsPerRevNP[axis].setValue(static_cast<double>(shown));
+    }
+    StepsPerRevNP.setState(IPS_BUSY);
+    StepsPerRevNP.apply();
+    showVerifyPrompt();
+}
+
+bool ATCS::beginStepsProposal(const long long current[2], const long long requested[2], const bool change[2])
+{
+    std::string prompt = "Steps/rev ";
+    bool any = false;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        stepsHeld_[axis] = current[axis];
+        stepsProposedAxis_[axis] = change[axis];
+        stepsProposed_[axis] = change[axis] ? requested[axis] : current[axis];
+        if (!change[axis])
+            continue;
+        if (any)
+            prompt += ". ";
+        prompt += formatStepsDelta(axis == 0 ? "X" : "Y", current[axis], requested[axis]);
+        any = true;
+    }
+    if (!any)
+        return false;
+    prompt += ". Confirm with Verify Answer OK, or Cancel. Nothing is sent until then.";
+    stepsConfirmLocal_ = true;
+    verifyPending_ = true;
+    verifyText_ = prompt;
+    verifySince_ = std::chrono::steady_clock::now();
+    LOGF_INFO("%s", prompt.c_str());
+    showStepsProposal();
+    return true;
+}
+
+void ATCS::cancelStepsProposal()
+{
+    stepsConfirmLocal_ = false;
+    stepsProposedAxis_[0] = false;
+    stepsProposedAxis_[1] = false;
+    verifyPending_ = false;
+    verifyText_.clear();
+    publishControllerSteps(IPS_IDLE);
+    showVerifyPrompt();
+}
+
+bool ATCS::commitStepsProposal()
+{
+    const bool change[2] = {stepsProposedAxis_[0], stepsProposedAxis_[1]};
+    const long long proposed[2] = {stepsProposed_[0], stepsProposed_[1]};
+    const long long held[2] = {stepsHeld_[0], stepsHeld_[1]};
+    stepsConfirmLocal_ = false;
+    stepsProposedAxis_[0] = false;
+    stepsProposedAxis_[1] = false;
+    verifyPending_ = false;
+    verifyText_.clear();
+    showVerifyPrompt();
+
+    const char *motion = nullptr;
+    if (!stepsMotionAllowed(motion))
+    {
+        LOGF_ERROR("Steps/rev not written. %s", motion);
+        publishControllerSteps(IPS_ALERT);
+        return false;
+    }
+
+    /* MSsx/MSsy are SetMotorStepsPerRevX/Y in the Maestro settings file. That file is
+       Maestro's copy. The command list has no commit-to-flash mnemonic, and the other
+       setup writes do not send one, so this path does not either. */
+    int sent[2];
+    int nsent = 0;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (!change[axis])
+            continue;
+        const atcl::SetupField *field = stepsField(axis);
+        if (field == nullptr)
+        {
+            LOG_ERROR("Steps/rev field is missing from the setup catalog. Nothing was sent.");
+            publishControllerSteps(IPS_ALERT);
+            return false;
+        }
+        const std::string param = formatSetupValue(*field, static_cast<double>(proposed[axis]));
+        if (!execOk(field->setMnem, param))
+        {
+            for (int j = nsent - 1; j >= 0; --j)
+            {
+                const int back = sent[j];
+                const atcl::SetupField *previous = stepsField(back);
+                if (previous == nullptr)
+                    continue;
+                execOk(previous->setMnem, formatSetupValue(*previous, static_cast<double>(held[back])));
+            }
+            LOG_ERROR("The controller rejected the steps/rev write. The previous value was sent back where a write had already succeeded.");
+            publishControllerSteps(IPS_ALERT);
+            return false;
+        }
+        sent[nsent++] = axis;
+    }
+    if (nsent == 0)
+    {
+        publishControllerSteps(IPS_IDLE);
+        LOG_INFO("Steps/rev confirmation had nothing to send.");
+        return true;
+    }
+
+    const char *getMnem[2] = {atcl::kGetStepsX, atcl::kGetStepsY};
+    std::string *stored[2] = {&stepsX_, &stepsY_};
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        std::string text;
+        if (!readText(getMnem[axis], text))
+        {
+            LOGF_ERROR("Steps/rev %s read-back (%s) failed.", axis == 0 ? "X" : "Y", getMnem[axis]);
+            continue;
+        }
+        *stored[axis] = text;
+        if (auto parsed = atcl::parseInteger(text))
+            setupValue_[axis] = static_cast<double>(*parsed);
+    }
+
+    publishControllerSteps(IPS_OK);
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (!change[axis])
+            continue;
+        LOGF_INFO("Steps/rev %s changed from %.0f to %.0f.", axis == 0 ? "X" : "Y",
+                  static_cast<double>(held[axis]), static_cast<double>(controllerSteps(axis)));
+    }
+    LOG_WARN("GoTo alignment may need a re-sync after changing steps/rev. No flash-save was sent: "
+             "this command set has no commit-to-flash mnemonic, and other setup writes do not send one. "
+             "Save the settings file if you want a Maestro copy.");
+    return true;
+}
+
+bool ATCS::handleStepsPerRev(double values[], char *names[], int n)
+{
+    if (!propsDefined_)
+        return true;
+
+    const long long current[2] = {controllerSteps(0), controllerSteps(1)};
+    long long requested[2] = {current[0], current[1]};
+    bool touched[2] = {false, false};
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (names[i] == nullptr)
+            continue;
+        int axis = -1;
+        if (std::strcmp(names[i], "STEPS_X") == 0)
+            axis = 0;
+        else if (std::strcmp(names[i], "STEPS_Y") == 0)
+            axis = 1;
+        else
+            continue;
+        touched[axis] = true;
+        long long whole = 0;
+        if (!atcl::isWholeSteps(values[i], whole))
+        {
+            LOGF_ERROR("Steps/rev %s must be a whole number from %.0f to %.0f. Nothing was sent.",
+                       axis == 0 ? "X" : "Y",
+                       static_cast<double>(atcl::kStepsPerRevMin),
+                       static_cast<double>(atcl::kStepsPerRevMax));
+            publishControllerSteps(IPS_ALERT);
+            return true;
+        }
+        requested[axis] = whole;
+    }
+
+    if (!touched[0] && !touched[1])
+    {
+        LOG_ERROR("Steps/rev not changed. The message had no STEPS_X or STEPS_Y element. Nothing was sent.");
+        publishControllerSteps(IPS_ALERT);
+        return true;
+    }
+
+    if (stepsConfirmLocal_)
+    {
+        bool same = true;
+        for (int axis = 0; axis < 2; ++axis)
+        {
+            const long long shown = stepsProposedAxis_[axis] ? stepsProposed_[axis] : stepsHeld_[axis];
+            if (!touched[axis] || requested[axis] != shown)
+                same = false;
+        }
+        if (same)
+        {
+            LOG_INFO("Steps/rev change is still waiting for Verify Answer.");
+            showStepsProposal();
+            return true;
+        }
+        LOG_ERROR("A steps/rev change is already waiting for Verify Answer. Confirm or cancel it before sending another. Nothing new was sent.");
+        showStepsProposal();
+        return true;
+    }
+
+    const char *motion = nullptr;
+    if (!stepsMotionAllowed(motion))
+    {
+        LOGF_ERROR("Steps/rev not changed. %s", motion);
+        publishControllerSteps(IPS_ALERT);
+        return true;
+    }
+    if (controllerVerifyBlocksSteps())
+    {
+        publishControllerSteps(IPS_ALERT);
+        return true;
+    }
+
+    bool change[2] = {false, false};
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (!touched[axis] || requested[axis] == current[axis])
+            continue;
+        std::string why;
+        if (!atcl::explainStepsProposal(current[axis], requested[axis], why))
+        {
+            LOGF_ERROR("Steps/rev %s not changed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+            publishControllerSteps(IPS_ALERT);
+            return true;
+        }
+        change[axis] = true;
+    }
+    if (!change[0] && !change[1])
+    {
+        LOG_INFO("Steps/rev already match the controller. Nothing was sent.");
+        publishControllerSteps(IPS_OK);
+        return true;
+    }
+    beginStepsProposal(current, requested, change);
+    return true;
+}
+
+bool ATCS::handleDriftTrim(double values[], char *names[], int n)
+{
+    if (!propsDefined_)
+        return true;
+    DriftTrimNP.update(values, names, n);
+
+    if (stepsConfirmLocal_)
+    {
+        LOG_ERROR("A steps/rev change is already waiting for Verify Answer. Confirm or cancel it before a drift trim. Nothing new was sent.");
+        clearDriftInput(IPS_ALERT);
+        showStepsProposal();
+        return true;
+    }
+    const char *motion = nullptr;
+    if (!stepsMotionAllowed(motion))
+    {
+        LOGF_ERROR("Drift trim not applied. %s", motion);
+        clearDriftInput(IPS_ALERT);
+        publishControllerSteps(IPS_ALERT);
+        return true;
+    }
+    if (controllerVerifyBlocksSteps())
+    {
+        clearDriftInput(IPS_ALERT);
+        publishControllerSteps(IPS_ALERT);
+        return true;
+    }
+
+    const double drift[2] = {DriftTrimNP[0].getValue(), DriftTrimNP[1].getValue()};
+    const double fraction[2] = {DriftTrimNP[2].getValue(), DriftTrimNP[3].getValue()};
+    const long long current[2] = {controllerSteps(0), controllerSteps(1)};
+    long long requested[2] = {current[0], current[1]};
+    bool change[2] = {false, false};
+    bool anyInput = false;
+
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        const bool hasDrift = std::fabs(drift[axis]) > 1e-6;
+        const bool hasFraction = std::fabs(fraction[axis]) > 1e-9;
+        if (!hasDrift && !hasFraction)
+            continue;
+        anyInput = true;
+        if (hasDrift && hasFraction)
+            LOGF_INFO("Steps/rev %s uses the arcsec/min drift. The fractional rate error on that axis was not used.",
+                      axis == 0 ? "X" : "Y");
+        const double rateError = hasDrift ? atcl::rateErrorFromDriftArcsecPerMin(drift[axis]) : fraction[axis];
+        const long long proposed = atcl::stepsForRateError(current[axis], rateError);
+        if (axis == 0)
+            LOGF_INFO("Drift trim RA/X: %+.4f arcsec/min, f=%+.6f. Positive means the mount tracks FAST "
+                      "(stars drift east; solved RA increases relative to expected). Steps/rev %.0f -> %.0f.",
+                      hasDrift ? drift[axis] : 0.0, rateError,
+                      static_cast<double>(current[axis]), static_cast<double>(proposed));
+        else
+            LOGF_INFO("Drift trim Dec/Y: %+.4f arcsec/min, f=%+.6f. Positive means this axis runs fast "
+                      "on the same arcsec/min scale, so steps/rev decrease. Steps/rev %.0f -> %.0f.",
+                      hasDrift ? drift[axis] : 0.0, rateError,
+                      static_cast<double>(current[axis]), static_cast<double>(proposed));
+        if (proposed < 0)
+        {
+            LOGF_ERROR("Drift trim %s could not be turned into a steps/rev count. Nothing was sent.",
+                       axis == 0 ? "X" : "Y");
+            clearDriftInput(IPS_ALERT);
+            publishControllerSteps(IPS_ALERT);
+            return true;
+        }
+        if (proposed == current[axis])
+            continue;
+        std::string why;
+        if (!atcl::explainStepsProposal(current[axis], proposed, why))
+        {
+            LOGF_ERROR("Drift trim %s not applied. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+            clearDriftInput(IPS_ALERT);
+            publishControllerSteps(IPS_ALERT);
+            return true;
+        }
+        requested[axis] = proposed;
+        change[axis] = true;
+    }
+
+    clearDriftInput(IPS_OK);
+    if (!anyInput)
+    {
+        LOG_INFO("No drift was entered. Use arcsec/min (positive = mount tracks fast) or, when that is 0, a fractional rate error. Nothing was sent.");
+        publishControllerSteps(IPS_IDLE);
+        return true;
+    }
+    if (!change[0] && !change[1])
+    {
+        LOG_INFO("That rate error changes steps/rev by less than one count. Nothing was sent.");
+        return true;
+    }
+    beginStepsProposal(current, requested, change);
+    return true;
+}
+
 bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n)
 {
     if (dev != nullptr && std::strcmp(dev, getDeviceName()) == 0)
@@ -3371,6 +3873,10 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             LOGF_INFO("UT1-UTC is %+.3f s.", ut1Sec_);
             return true;
         }
+        if (propsDefined_ && StepsPerRevNP.isNameMatch(name))
+            return handleStepsPerRev(values, names, n);
+        if (propsDefined_ && DriftTrimNP.isNameMatch(name))
+            return handleDriftTrim(values, names, n);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
@@ -3388,6 +3894,30 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             for (int i = 0; i < count; ++i)
                 previous[i] = np[i].getValue();
             np.update(values, names, n);
+            bool stepsRequested = false;
+            bool otherRequested = false;
+            for (int i = 0; i < count; ++i)
+            {
+                const atcl::SetupField &field = atcl::kSetupFields[atcl::kSetupGroups[g].begin + i];
+                const bool steps = std::strcmp(field.element, "STEPS_X") == 0 || std::strcmp(field.element, "STEPS_Y") == 0;
+                if (std::fabs(np[i].getValue() - previous[i]) < 0.001)
+                    continue;
+                if (steps)
+                {
+                    stepsRequested = true;
+                    np[i].setValue(previous[i]);
+                }
+                else
+                    otherRequested = true;
+            }
+            if (stepsRequested)
+                LOG_ERROR("Steps/rev are not written from this property. Set ATCS_STEPS_PER_REV while the mount is parked or idle, then confirm on Verify Answer. Nothing was sent for steps/rev.");
+            if (stepsRequested && !otherRequested)
+            {
+                np.setState(IPS_ALERT);
+                np.apply();
+                return true;
+            }
             if (!applySetupGroup(g, previous))
             {
                 for (int i = 0; i < count; ++i)
@@ -3831,10 +4361,22 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             VerifyActionSP.update(states, names, n);
             const bool ok = VerifyActionSP[0].getState() == ISS_ON;
             VerifyActionSP.reset();
-            if (verifyPending_)
+            if (stepsConfirmLocal_)
+            {
+                if (ok)
+                    commitStepsProposal();
+                else
+                {
+                    LOG_INFO("Steps/rev change cancelled. Nothing was sent.");
+                    cancelStepsProposal();
+                }
+            }
+            else if (verifyPending_)
             {
                 execOk(ok ? atcl::kVerifyOk : atcl::kVerifyCancel);
                 verifyPending_ = false;
+                verifyText_.clear();
+                showVerifyPrompt();
                 LOGF_INFO("Verify %s.", ok ? "OK" : "Cancel");
             }
             VerifyActionSP.setState(IPS_OK);

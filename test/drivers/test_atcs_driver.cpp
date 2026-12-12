@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "indilogger.h"
+#include "drivers/telescope/atcl_steps.h"
 #include "drivers/telescope/atcs_driver.h"
 
 namespace
@@ -213,6 +214,10 @@ class FakeATCS
                     m_Slew = "No";
                 else if (mnemonic == "KScv")
                     m_View = param;
+                else if (mnemonic == "MSsx")
+                    m_StepsX = param;
+                else if (mnemonic == "MSsy")
+                    m_StepsY = param;
 
                 if (mnemonic == "QGps")
                     data = "No", isData = true;
@@ -242,6 +247,10 @@ class FakeATCS
                     data = "Precise", isData = true;
                 else if (mnemonic == "PGep")
                     data = "Now", isData = true;
+                else if (mnemonic == "MGsx")
+                    data = m_StepsX, isData = true;
+                else if (mnemonic == "MGsy")
+                    data = m_StepsY, isData = true;
             }
 
             if (isData)
@@ -271,6 +280,9 @@ class FakeATCS
         std::string m_Trained {"No"};
         std::string m_Slew {"No"};
         std::string m_View {"3"};
+        /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
+        std::string m_StepsX {"48,384,000"};
+        std::string m_StepsY {"48,384,000"};
         std::vector<AtclCommand> m_Commands;
 };
 
@@ -322,6 +334,14 @@ class ATCSUnderTest : public ATCS
         {
             return PECStateSP[PEC_ON].getState() == ISS_ON;
         }
+
+        using INDI::Telescope::TrackState;
+        using ATCS::publishedStepsPerRev;
+        using ATCS::publishedStepsState;
+        using ATCS::publishedStatusSteps;
+        using ATCS::publishedMotorValueSteps;
+        using ATCS::publishedDrift;
+        using ATCS::publishedVerifyPrompt;
 };
 
 std::string configFile()
@@ -380,6 +400,68 @@ std::vector<AtclCommand> motionCommands(const std::vector<AtclCommand> &commands
     return found;
 }
 
+int countMnemonic(const std::vector<AtclCommand> &commands, const char *mnemonic)
+{
+    int count = 0;
+    for (const auto &command : commands)
+    {
+        if (command.mnemonic == mnemonic)
+            ++count;
+    }
+    return count;
+}
+
+bool readBackAfterSet(const std::vector<AtclCommand> &commands, const char *setMnem, const char *getMnem)
+{
+    bool sawSet = false;
+    for (const auto &command : commands)
+    {
+        if (command.mnemonic == setMnem)
+            sawSet = true;
+        else if (sawSet && command.mnemonic == getMnem)
+            return true;
+    }
+    return false;
+}
+
+void setSteps(ATCSUnderTest &driver, double x, double y)
+{
+    double values[2] = {x, y};
+    char xName[] = "STEPS_X";
+    char yName[] = "STEPS_Y";
+    char *names[2] = {xName, yName};
+    ISNewNumber(driver.getDeviceName(), "ATCS_STEPS_PER_REV", values, names, 2);
+}
+
+void setDrift(ATCSUnderTest &driver, double driftX, double driftY, double fractionX, double fractionY)
+{
+    double values[4] = {driftX, driftY, fractionX, fractionY};
+    char dx[] = "DRIFT_X";
+    char dy[] = "DRIFT_Y";
+    char fx[] = "FRACTION_X";
+    char fy[] = "FRACTION_Y";
+    char *names[4] = {dx, dy, fx, fy};
+    ISNewNumber(driver.getDeviceName(), "ATCS_DRIFT_TRIM", values, names, 4);
+}
+
+void answerVerify(ATCSUnderTest &driver, bool ok)
+{
+    ISState states[2] = {ok ? ISS_ON : ISS_OFF, ok ? ISS_OFF : ISS_ON};
+    char okName[] = "OK";
+    char cancelName[] = "CANCEL";
+    char *names[2] = {okName, cancelName};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_VERIFY_ACTION", states, names, 2);
+}
+
+void armSetup(ATCSUnderTest &driver)
+{
+    ISState states[2] = {ISS_OFF, ISS_ON};
+    char off[] = "NO";
+    char on[] = "ARM";
+    char *names[2] = {off, on};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_SETUP_ARM", states, names, 2);
+}
+
 } // namespace
 
 // The saved PEC playback and view rate are what the controller already reports.
@@ -412,6 +494,8 @@ TEST(ATCSDriverTest, connectAndConfigLoadDoNotMoveOrRewrite)
 
     EXPECT_FALSE(driver.publishedPecOn());
     EXPECT_EQ(driver.publishedSlewIndex(), 2);
+    EXPECT_TRUE(matching(duringSession, {"MSsx", "MSsy"}).empty())
+            << "Connect or config load wrote steps/rev:" << describe(duringSession);
 }
 
 // A different saved value is still written. The skip is a compare, not "never write".
@@ -445,6 +529,214 @@ TEST(ATCSDriverTest, configLoadWritesPecAndSlewWhenTheyDiffer)
 
     EXPECT_TRUE(driver.publishedPecOn());
     EXPECT_EQ(driver.publishedSlewIndex(), 0);
+}
+
+// 48,384,000 steps/rev running 0.4% fast: round(48384000 / 1.004) = 48191235.
+TEST(ATCSDriverTest, driftTrimMathRoundsFastTrackingDown)
+{
+    EXPECT_EQ(48191235LL, atcl::stepsForRateError(48384000LL, 0.004));
+    const double drift = 0.004 * atcl::kSiderealArcsecPerMin;
+    const double rateError = atcl::rateErrorFromDriftArcsecPerMin(drift);
+    EXPECT_EQ(48191235LL, atcl::stepsForRateError(48384000LL, rateError));
+    const long long slow = atcl::stepsForRateError(48384000LL, -0.004);
+    EXPECT_GT(slow, 48384000LL);
+    EXPECT_EQ(std::llround(48384000.0L / 0.996L), slow);
+}
+
+TEST(ATCSDriverTest, stepsPerRevRejectedWhileTracking)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_TRACKING;
+    mount.clear();
+
+    setSteps(driver, 48500000, 48384000);
+
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsy"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_EQ(driver.publishedStepsState(), IPS_ALERT);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+}
+
+TEST(ATCSDriverTest, stepsPerRevRejectedWhileSlewingOrParking)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.clear();
+
+    driver.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    setSteps(driver, 48500000, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+
+    driver.TrackState = INDI::Telescope::SCOPE_PARKING;
+    setSteps(driver, 48500000, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+}
+
+TEST(ATCSDriverTest, stepsPerRevParkedWaitsForVerifyThenReadsBack)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    mount.clear();
+
+    setSteps(driver, 48191235, 48384000);
+    const std::vector<AtclCommand> before = mount.commands();
+    EXPECT_EQ(countMnemonic(before, "MSsx"), 0);
+    EXPECT_EQ(countMnemonic(before, "MSsy"), 0);
+    const std::string prompt = driver.publishedVerifyPrompt();
+    EXPECT_NE(prompt.find("X"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("48384000"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("48191235"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find('%'), std::string::npos) << prompt;
+    EXPECT_EQ(driver.publishedStepsState(), IPS_BUSY);
+
+    answerVerify(driver, true);
+    const std::vector<AtclCommand> after = mount.commands();
+    const std::vector<AtclCommand> wrote = matching(after, {"MSsx"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(after);
+    EXPECT_EQ(wrote[0].param, "48191235");
+    EXPECT_EQ(countMnemonic(after, "MSsy"), 0);
+    EXPECT_TRUE(readBackAfterSet(after, "MSsx", "MGsx")) << describe(after);
+    EXPECT_TRUE(readBackAfterSet(after, "MSsx", "MGsy")) << describe(after);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48191235);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(1), 48384000);
+    EXPECT_DOUBLE_EQ(driver.publishedStatusSteps(0), 48191235);
+    EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48191235);
+    EXPECT_EQ(driver.publishedStepsState(), IPS_OK);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+}
+
+TEST(ATCSDriverTest, stepsPerRevCancelAndIdleDoNotWrite)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.clear();
+
+    // Idle (not tracking) may ask, and Cancel must not send MSsx.
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
+    setSteps(driver, 48500000, 48384000);
+    EXPECT_EQ(driver.publishedStepsState(), IPS_BUSY);
+    answerVerify(driver, false);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "QAvc"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+}
+
+TEST(ATCSDriverTest, stepsPerRevRangeIntegerAndFivePercent)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    mount.clear();
+
+    setSteps(driver, 999, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+
+    setSteps(driver, 48384000.4, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+
+    // 6% is over the limit. Exactly 5% may be confirmed, and Cancel sends nothing.
+    setSteps(driver, 51287040, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+
+    setSteps(driver, 50803200, 48384000);
+    EXPECT_NE(driver.publishedVerifyPrompt().find("50803200"), std::string::npos) << driver.publishedVerifyPrompt();
+    answerVerify(driver, false);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+}
+
+TEST(ATCSDriverTest, driftTrimUsesVerifiedStepsPath)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    mount.clear();
+
+    const double fast = 0.004 * atcl::kSiderealArcsecPerMin;
+    setDrift(driver, fast, 0, 0, 0);
+    EXPECT_DOUBLE_EQ(driver.publishedDrift(0), 0);
+    const std::string prompt = driver.publishedVerifyPrompt();
+    EXPECT_NE(prompt.find("48191235"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("X"), std::string::npos) << prompt;
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+
+    answerVerify(driver, true);
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsx"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "48191235");
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48191235);
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "MSsx", "MGsx")) << describe(mount.commands());
+}
+
+TEST(ATCSDriverTest, driftTrimFractionAndDecAxis)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_IDLE;
+    mount.clear();
+
+    setDrift(driver, 0, 0, 0, 0.004);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    const std::string prompt = driver.publishedVerifyPrompt();
+    EXPECT_NE(prompt.find("Y"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("48191235"), std::string::npos) << prompt;
+    answerVerify(driver, true);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsy"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "48191235");
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(1), 48191235);
+
+    mount.clear();
+    setDrift(driver, 0, 0, 0.06, 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+}
+
+TEST(ATCSDriverTest, motorValuesDoNotWriteSteps)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    armSetup(driver);
+    mount.clear();
+
+    double value = 48500000;
+    char element[] = "STEPS_X";
+    char *names[1] = {element};
+    ISNewNumber(driver.getDeviceName(), "ATCS_MOTOR_VALUES", &value, names, 1);
+
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
+    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
 }
 
 int main(int argc, char **argv)

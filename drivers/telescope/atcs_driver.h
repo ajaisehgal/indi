@@ -135,6 +135,18 @@ class ATCS : public INDI::Telescope
         void finishHomeIfDone();
         void checkAbortEscalation();
         void checkVerifyTimeout();
+        void showVerifyPrompt();
+        bool stepsMotionAllowed(const char * &why) const;
+        long long controllerSteps(int axis) const;
+        void publishControllerSteps(IPState state);
+        void clearDriftInput(IPState state);
+        bool controllerVerifyBlocksSteps();
+        void showStepsProposal();
+        bool beginStepsProposal(const long long current[2], const long long requested[2], const bool change[2]);
+        void cancelStepsProposal();
+        bool commitStepsProposal();
+        bool handleStepsPerRev(double values[], char *names[], int n);
+        bool handleDriftTrim(double values[], char *names[], int n);
         void rememberTrackMode(const std::string &rate);
         bool sendTrackRateName(const char *name);
         bool applySlewIndex(int index, bool allowUnalignedCap);
@@ -247,6 +259,12 @@ class ATCS : public INDI::Telescope
         std::string encY_ = "No";
         std::string verifyText_;
         bool verifyPending_ = false;
+        /* A steps/rev edit is waiting on ATCS_VERIFY_ACTION. Not a controller QGva prompt,
+           so OK must not send QAvo and a timeout must not send QAvc. */
+        bool stepsConfirmLocal_ = false;
+        bool stepsProposedAxis_[2] {};
+        long long stepsProposed_[2] {};
+        long long stepsHeld_[2] {};
         bool atPark_ = false;
         bool autoMove_ = false;
         bool haveSky_ = false;
@@ -356,6 +374,8 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch MotorYValidSP {2};
         INDI::PropertySwitch EncPolXSP {2};
         INDI::PropertySwitch EncPolYSP {2};
+        INDI::PropertyNumber StepsPerRevNP {2};
+        INDI::PropertyNumber DriftTrimNP {4};
         INDI::PropertyNumber MotorNP {2};
         INDI::PropertyNumber VelocityNP {6};
         INDI::PropertyNumber GuideRateNP {1};
@@ -414,4 +434,32 @@ class ATCS : public INDI::Telescope
             LIM_AX_U,
             LIM_AX_D
         };
+
+    protected:
+        /* The driver test reads what was published. Clients use the properties. */
+        double publishedStepsPerRev(int axis) const
+        {
+            return StepsPerRevNP[axis].getValue();
+        }
+        IPState publishedStepsState() const
+        {
+            return StepsPerRevNP.getState();
+        }
+        double publishedStatusSteps(int axis) const
+        {
+            return MotorNP[axis].getValue();
+        }
+        double publishedMotorValueSteps(int axis) const
+        {
+            return MotorValuesNP[axis].getValue();
+        }
+        double publishedDrift(int index) const
+        {
+            return DriftTrimNP[index].getValue();
+        }
+        std::string publishedVerifyPrompt() const
+        {
+            const char *text = VerifyTextTP[0].getText();
+            return text != nullptr ? text : "";
+        }
 };
