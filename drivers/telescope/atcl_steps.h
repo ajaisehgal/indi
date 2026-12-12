@@ -17,9 +17,11 @@
     License along with this library; if not, write to the Free Software
     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 
-    Positive rate error means the mount tracks fast: stars drift east, and a
-    solved RA increases relative to the expected RA. The corrected count is
-    round(current / (1+f)), so a fast mount gets fewer steps per revolution.
+    Positive rate error means the mount tracks fast: stars drift east on the
+    sensor, and the plate-solved RA decreases over time. Drift is in RA-axis
+    arcseconds per minute (15 times seconds of RA), not multiplied by cos(Dec).
+    The corrected count is round(current / (1+f)), so a fast mount gets fewer
+    steps per revolution.
 */
 
 #pragma once
@@ -34,7 +36,8 @@ namespace atcl
 {
 
 /* Mean sidereal rate, 360 degrees per sidereal day (kSiderealArcsecPerSec).
-   Drift in arcsec/min is divided by that rate times 60 to get the fractional error f. */
+   Drift is RA-axis arcsec/min (15 arcsec per second of RA, not times cos(Dec)).
+   It is divided by this rate times 60 to get the fractional error f. */
 inline constexpr double kSiderealArcsecPerMin = kSiderealArcsecPerSec * 60.0;
 
 inline constexpr double kMaxStepsChangeFraction = 0.05;

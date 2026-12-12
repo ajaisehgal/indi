@@ -532,6 +532,7 @@ TEST(ATCSDriverTest, configLoadWritesPecAndSlewWhenTheyDiffer)
 }
 
 // 48,384,000 steps/rev running 0.4% fast: round(48384000 / 1.004) = 48191235.
+// Positive drift is a fast mount: stars drift east and solved RA decreases.
 TEST(ATCSDriverTest, driftTrimMathRoundsFastTrackingDown)
 {
     EXPECT_EQ(48191235LL, atcl::stepsForRateError(48384000LL, 0.004));
@@ -541,6 +542,14 @@ TEST(ATCSDriverTest, driftTrimMathRoundsFastTrackingDown)
     const long long slow = atcl::stepsForRateError(48384000LL, -0.004);
     EXPECT_GT(slow, 48384000LL);
     EXPECT_EQ(std::llround(48384000.0L / 0.996L), slow);
+
+    // 06h42m05s -> 06h41m54s in 34m28s is 11 seconds of RA on a fast mount
+    // (solved RA decreased; stars drifted east). RA-axis arcsec/min = 15 * 11 / (34 + 28/60)
+    // = 4.787234, not multiplied by cos(Dec). round(48384000 / (1+f)) = 48128695.
+    const double measured = 15.0 * 11.0 / (34.0 + 28.0 / 60.0);
+    EXPECT_NEAR(measured, 4.787234, 1e-6);
+    const long long fromNight = atcl::stepsForRateError(48384000LL, atcl::rateErrorFromDriftArcsecPerMin(4.787234));
+    EXPECT_EQ(48128695LL, fromNight);
 }
 
 TEST(ATCSDriverTest, stepsPerRevRejectedWhileTracking)
@@ -689,6 +698,28 @@ TEST(ATCSDriverTest, driftTrimUsesVerifiedStepsPath)
     EXPECT_EQ(wrote[0].param, "48191235");
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48191235);
     EXPECT_TRUE(readBackAfterSet(mount.commands(), "MSsx", "MGsx")) << describe(mount.commands());
+}
+
+// Solved RA fell 06h42m05s -> 06h41m54s in 34m28s (stars drifted east, mount tracks fast).
+// 11 seconds of RA is 15*11 RA-axis arcsec, not multiplied by cos(Dec): 4.787234 arcsec/min.
+TEST(ATCSDriverTest, driftTrimMeasuredRaDecreaseRoundsSteps)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    mount.clear();
+
+    setDrift(driver, 4.787234, 0, 0, 0);
+    const std::string prompt = driver.publishedVerifyPrompt();
+    EXPECT_NE(prompt.find("48128695"), std::string::npos) << prompt;
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    answerVerify(driver, true);
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsx"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "48128695");
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48128695);
 }
 
 TEST(ATCSDriverTest, driftTrimFractionAndDecAxis)

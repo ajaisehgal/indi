@@ -372,9 +372,10 @@ bool ATCS::updateProperties()
         StepsPerRevNP[0].fill("STEPS_X", "Steps/rev X", "%.0f", 1000, 99999998, 1, stepsNowX);
         StepsPerRevNP[1].fill("STEPS_Y", "Steps/rev Y", "%.0f", 1000, 99999998, 1, stepsNowY);
         StepsPerRevNP.fill(dev, "ATCS_STEPS_PER_REV", "Steps per Revolution", TAB_ATCS, IP_RW, 60, IPS_IDLE);
-        /* Positive means the mount tracks FAST (stars drift east; solved RA increases
-           relative to expected). Fraction is used only when that axis's arcsec/min is 0. */
-        DriftTrimNP[0].fill("DRIFT_X", "RA/X \"/min (+ tracks fast)", "%g", -2000, 2000, 0.001, 0);
+        /* Positive means the mount tracks FAST (stars drift east; solved RA decreases
+           relative to expected). RA drift is RA-axis arcsec/min (15 x seconds of RA),
+           not multiplied by cos(Dec). Fraction is used only when that axis's drift is 0. */
+        DriftTrimNP[0].fill("DRIFT_X", "RA/X \"/min (+fast, 15x sec RA, not cos Dec)", "%g", -2000, 2000, 0.001, 0);
         DriftTrimNP[1].fill("DRIFT_Y", "Dec/Y \"/min (+ tracks fast)", "%g", -2000, 2000, 0.001, 0);
         DriftTrimNP[2].fill("FRACTION_X", "RA/X fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
         DriftTrimNP[3].fill("FRACTION_Y", "Dec/Y fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
@@ -604,9 +605,10 @@ bool ATCS::updateProperties()
         defineProperty(StepsPerRevNP);
         defineProperty(DriftTrimNP);
         LOG_INFO("Drift trim sign: positive arcsec/min means the mount tracks FAST "
-                 "(stars drift east; solved RA increases relative to expected). "
+                 "(stars drift east; solved RA decreases relative to expected). "
+                 "RA drift is RA-axis arcsec/min (15 x seconds of RA), not multiplied by cos(Dec). "
                  "Proposed steps/rev = round(current / (1+f)), f = drift / (15.041067 arcsec/s * 60), "
-                 "so fast tracking lowers the count. Dec/Y uses the same scale. "
+                 "so fast tracking lowers the count. Dec/Y uses that same arcsec/min scale. "
                  "Nothing is sent until Verify Answer is OK.");
         defineProperty(ControllerTP);
         defineProperty(LinkTP);
@@ -3696,13 +3698,14 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
         const double rateError = hasDrift ? atcl::rateErrorFromDriftArcsecPerMin(drift[axis]) : fraction[axis];
         const long long proposed = atcl::stepsForRateError(current[axis], rateError);
         if (axis == 0)
-            LOGF_INFO("Drift trim RA/X: %+.4f arcsec/min, f=%+.6f. Positive means the mount tracks FAST "
-                      "(stars drift east; solved RA increases relative to expected). Steps/rev %.0f -> %.0f.",
+            LOGF_INFO("Drift trim RA/X: %+.4f RA-axis arcsec/min (15 x seconds of RA, not cos(Dec)), "
+                      "f=%+.6f. Positive means the mount tracks FAST (stars drift east; solved RA decreases). "
+                      "Steps/rev %.0f -> %.0f.",
                       hasDrift ? drift[axis] : 0.0, rateError,
                       static_cast<double>(current[axis]), static_cast<double>(proposed));
         else
             LOGF_INFO("Drift trim Dec/Y: %+.4f arcsec/min, f=%+.6f. Positive means this axis runs fast "
-                      "on the same arcsec/min scale, so steps/rev decrease. Steps/rev %.0f -> %.0f.",
+                      "on the same arcsec/min scale (not cos(Dec)), so steps/rev decrease. Steps/rev %.0f -> %.0f.",
                       hasDrift ? drift[axis] : 0.0, rateError,
                       static_cast<double>(current[axis]), static_cast<double>(proposed));
         if (proposed < 0)
