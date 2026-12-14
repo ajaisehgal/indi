@@ -628,11 +628,6 @@ bool ATCS::updateProperties()
             {
                 defineProperty(DriftTrimNP);
                 defineProperty(DriftNoteTP);
-                LOG_INFO("Drift trim sign: positive arcsec/min means the mount tracks FAST "
-                         "(stars drift east; solved RA decreases relative to expected). "
-                         "RA drift is RA-axis arcsec/min (15 x seconds of RA), not multiplied by cos(Dec). "
-                         "Set on Drift Trim only computes the next count. Type it into Steps/rev and press Set. "
-                         "Nothing is sent until that Set.");
             }
         }
         for (int c = 0; c < atcl::kChoiceCount; ++c)
@@ -735,6 +730,8 @@ bool ATCS::updateProperties()
         deleteProperty(VerifyTimeoutNP);
         deleteProperty(DriftTrimNP);
         deleteProperty(DriftNoteTP);
+        stepsStaged_[0] = false;
+        stepsStaged_[1] = false;
         deleteProperty(ControllerTP);
         deleteProperty(LinkTP);
         deleteProperty(MessageTP);
@@ -1987,6 +1984,9 @@ bool ATCS::Connect()
 
 bool ATCS::Disconnect()
 {
+    stepsStaged_[0] = false;
+    stepsStaged_[1] = false;
+    publishStagedNote();
     shutdownLink();
     link_.reset();
     session_.reset();
@@ -3347,6 +3347,24 @@ void ATCS::publishDriftNote(const std::string &text, IPState state)
     DriftNoteTP.apply();
 }
 
+void ATCS::publishStagedNote()
+{
+    if (!stepsStaged_[0] && !stepsStaged_[1])
+    {
+        publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
+        return;
+    }
+    publishDriftNote(atcl::formatStepsStageText(stepsStaged_[0], stepsStagedFrom_[0], stepsStagedTo_[0],
+                     stepsStaged_[1], stepsStagedFrom_[1], stepsStagedTo_[1]), IPS_BUSY);
+}
+
+void ATCS::clearStepsStage()
+{
+    stepsStaged_[0] = false;
+    stepsStaged_[1] = false;
+    publishStagedNote();
+}
+
 void ATCS::readBackSteps()
 {
     const char *getMnem[2] = {atcl::kGetStepsX, atcl::kGetStepsY};
@@ -3382,14 +3400,6 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
         return true;
     DriftTrimNP.update(values, names, n);
 
-    const char *motion = nullptr;
-    if (!stepsMotionAllowed(motion))
-    {
-        LOGF_ERROR("Drift trim not staged. %s", motion);
-        clearDriftInput(IPS_ALERT);
-        return true;
-    }
-
     const double drift[2] = {DriftTrimNP[0].getValue(), DriftTrimNP[1].getValue()};
     const double fraction[2] = {DriftTrimNP[2].getValue(), DriftTrimNP[3].getValue()};
     const long long current[2] = {controllerSteps(0), controllerSteps(1)};
@@ -3403,33 +3413,14 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
         const bool hasFraction = std::fabs(fraction[axis]) > 1e-9;
         if (!hasDrift && !hasFraction)
             continue;
-        if (!anyInput)
-            LOGF_INFO("Drift trim base is controller steps/rev X=%s Y=%s. A new trim replaces any staged value.",
-                      atcl::formatGroupedInteger(current[0]).c_str(), atcl::formatGroupedInteger(current[1]).c_str());
         anyInput = true;
-        if (hasDrift && hasFraction)
-            LOGF_INFO("Steps/rev %s uses the arcsec/min drift. The fractional rate error on that axis was not used.",
-                      axis == 0 ? "X" : "Y");
         const double rateError = hasDrift ? atcl::rateErrorFromDriftArcsecPerMin(drift[axis]) : fraction[axis];
         const long long proposed = atcl::stepsForRateError(current[axis], rateError);
-        if (axis == 0)
-            LOGF_INFO("Drift trim RA/X: %+.4f RA-axis arcsec/min (15 x seconds of RA, not cos(Dec)), "
-                      "f=%+.6f. Positive means the mount tracks FAST (stars drift east; solved RA decreases). "
-                      "Controller base %s, staged %s.",
-                      hasDrift ? drift[axis] : 0.0, rateError,
-                      atcl::formatGroupedInteger(current[axis]).c_str(), atcl::formatGroupedInteger(proposed).c_str());
-        else
-            LOGF_INFO("Drift trim Dec/Y: %+.4f arcsec/min, f=%+.6f. Positive means this axis runs fast "
-                      "on the same arcsec/min scale (not cos(Dec)), so steps/rev decrease. "
-                      "Controller base %s, staged %s.",
-                      hasDrift ? drift[axis] : 0.0, rateError,
-                      atcl::formatGroupedInteger(current[axis]).c_str(), atcl::formatGroupedInteger(proposed).c_str());
         if (proposed < 0)
         {
             LOGF_ERROR("Drift trim %s could not be turned into a steps/rev count. Nothing was sent.",
                        axis == 0 ? "X" : "Y");
             clearDriftInput(IPS_ALERT);
-            publishDriftNote("Enter a drift, then Set.", IPS_ALERT);
             return true;
         }
         if (proposed == current[axis])
@@ -3437,9 +3428,8 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
         std::string why;
         if (!atcl::explainStepsProposal(current[axis], proposed, why))
         {
-            LOGF_ERROR("Drift trim %s not computed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+            LOGF_ERROR("Drift trim %s not staged. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
             clearDriftInput(IPS_ALERT);
-            publishDriftNote("Enter a drift, then Set.", IPS_ALERT);
             return true;
         }
         requested[axis] = proposed;
@@ -3447,24 +3437,21 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
     }
 
     clearDriftInput(IPS_OK);
-    if (!anyInput)
+    if (!anyInput || (!change[0] && !change[1]))
     {
-        LOG_INFO("No drift was entered. Use arcsec/min (positive = mount tracks fast) or, when that is 0, a fractional rate error. Nothing was sent.");
-        publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
+        clearStepsStage();
+        LOG_INFO("Drift trim cleared.");
         return true;
     }
-    if (!change[0] && !change[1])
+
+    for (int axis = 0; axis < 2; ++axis)
     {
-        LOG_INFO("That rate error changes steps/rev by less than one count. Nothing was sent.");
-        publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
-        return true;
+        stepsStaged_[axis] = change[axis];
+        stepsStagedFrom_[axis] = current[axis];
+        stepsStagedTo_[axis] = requested[axis];
     }
-    const std::string note = atcl::formatStepsStageText(change[0], current[0], requested[0], change[1], current[1],
-                             requested[1]);
-    LOGF_INFO("%s", note.c_str());
-    if (const char *motion = nullptr; !stepsMotionAllowed(motion))
-        LOGF_WARN("Steps/rev Set is refused until the mount is parked or idle. %s", motion);
-    publishDriftNote(note, IPS_BUSY);
+    publishStagedNote();
+    LOGF_INFO("%s", atcl::formatDriftStagedLog(change[0], requested[0], change[1], requested[1]).c_str());
     return true;
 }
 
@@ -3616,6 +3603,22 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             const int count = atcl::kSetupGroups[g].count;
             for (int i = 0; i < count; ++i)
                 previous[i] = np[i].getValue();
+            bool named[2] = {false, false};
+            double rawIn[2] = {0, 0};
+            for (int k = 0; k < n; ++k)
+            {
+                if (names[k] == nullptr)
+                    continue;
+                int axis = -1;
+                if (std::strcmp(names[k], "STEPS_X") == 0)
+                    axis = 0;
+                else if (std::strcmp(names[k], "STEPS_Y") == 0)
+                    axis = 1;
+                if (axis < 0)
+                    continue;
+                named[axis] = true;
+                rawIn[axis] = values[k];
+            }
             np.update(values, names, n);
             bool stepsChanged = false;
             bool stepsRejected = false;
@@ -3626,39 +3629,49 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             {
                 const atcl::SetupField &field = atcl::kSetupFields[atcl::kSetupGroups[g].begin + i];
                 const bool steps = std::strcmp(field.element, "STEPS_X") == 0 || std::strcmp(field.element, "STEPS_Y") == 0;
-                if (std::fabs(np[i].getValue() - previous[i]) < 0.001)
-                    continue;
                 if (!steps)
                 {
-                    otherChanged = true;
+                    if (std::fabs(np[i].getValue() - previous[i]) >= 0.001)
+                        otherChanged = true;
                     continue;
                 }
                 const int axis = std::strcmp(field.element, "STEPS_Y") == 0 ? 1 : 0;
-                long long proposed = 0;
+                if (!named[axis])
+                    continue;
+                long long submitted = 0;
                 std::string why;
                 const long long current = static_cast<long long>(std::llround(previous[i]));
                 const char *motion = nullptr;
-                if (!atcl::isWholeSteps(np[i].getValue(), proposed))
+                if (!atcl::isWholeSteps(rawIn[axis], submitted))
                     why = "Steps/rev must be a whole number.";
-                else if (atcl::explainStepsProposal(current, proposed, why))
+                else
                 {
-                    if (!stepsMotionAllowed(motion))
+                    long long target = submitted;
+                    if (submitted == current && stepsStaged_[axis])
+                        target = stepsStagedTo_[axis];
+                    else if (submitted == current)
+                        continue;
+                    if (atcl::explainStepsProposal(current, target, why) && stepsMotionAllowed(motion) && !verifyPending_)
+                    {
+                        np[i].setValue(static_cast<double>(target));
+                        stepsChanged = true;
+                        stepsAxis[axis] = true;
+                        stepsFrom[axis] = current;
+                        continue;
+                    }
+                    if (why.empty() && motion != nullptr)
                         why = motion;
-                    else if (verifyPending_)
+                    else if (why.empty() && verifyPending_)
                         why = "Answer the controller's verify prompt on the ATCS tab first.";
-                    else
-                        why.clear();
+                    else if (why.empty())
+                        why = "The mount is not parked or idle.";
                 }
                 if (!why.empty())
                 {
                     LOGF_ERROR("Steps/rev %s not changed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
                     np[i].setValue(previous[i]);
                     stepsRejected = true;
-                    continue;
                 }
-                stepsChanged = true;
-                stepsAxis[axis] = true;
-                stepsFrom[axis] = current;
             }
             if (!stepsChanged && !otherChanged)
             {
@@ -3687,8 +3700,9 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                     const std::string warning = atcl::formatStepsChangedWarning(axis == 0 ? "X" : "Y", stepsFrom[axis],
                                                 controllerSteps(axis));
                     LOGF_WARN("%s", warning.c_str());
+                    stepsStaged_[axis] = false;
                 }
-                publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
+                publishStagedNote();
             }
             np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();

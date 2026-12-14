@@ -141,6 +141,8 @@ class ATCS : public INDI::Telescope
         void clearDriftInput(IPState state);
         bool controllerVerifyBlocksSteps();
         void publishDriftNote(const std::string &text, IPState state);
+        void publishStagedNote();
+        void clearStepsStage();
         void readBackSteps();
         bool handleDriftTrim(double values[], char *names[], int n);
         void rememberTrackMode(const std::string &rate);
@@ -255,6 +257,10 @@ class ATCS : public INDI::Telescope
         std::string encY_ = "No";
         std::string verifyText_;
         bool verifyPending_ = false;
+        /* Pending steps/rev from Drift Trim. Motors Set writes these when that axis was not edited. */
+        bool stepsStaged_[2] {};
+        long long stepsStagedFrom_[2] {};
+        long long stepsStagedTo_[2] {};
         bool atPark_ = false;
         bool autoMove_ = false;
         bool haveSky_ = false;
