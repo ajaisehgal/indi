@@ -144,8 +144,8 @@ ATCL_MNEM(kGetPecTrained, "MGpt");
 /* Mount configuration. Soft limits, GoTo horizon, and meridian avoidance are writable.
    Hard-limit setters are not named here. Steps/rev setters MSsx and MSsy are not named
    constants either; the driver sends them from the setup catalog (ATCS_STEPS_PER_REV).
-   The workbook and the Maestro settings file (SetMotorStepsPerRevX/Y) have no separate
-   commit-to-flash mnemonic, and this list does not add one. */
+   The controller stores those two values across a power cycle, so this list adds no
+   separate save command. */
 ATCL_MNEM(kGetAvoidance, "NGam");
 ATCL_MNEM(kSetAvoidance, "NSam");
 ATCL_MNEM(kGetAlignType, "NGat");

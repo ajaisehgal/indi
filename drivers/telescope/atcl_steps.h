@@ -87,6 +87,64 @@ inline bool isWholeSteps(double value, long long &steps)
     return true;
 }
 
+inline std::string formatGroupedInteger(long long value)
+{
+    const bool negative = value < 0;
+    unsigned long long magnitude = negative ? static_cast<unsigned long long>(-value)
+                                   : static_cast<unsigned long long>(value);
+    const std::string digits = std::to_string(magnitude);
+    std::string text;
+    if (negative)
+        text.push_back('-');
+    const int count = static_cast<int>(digits.size());
+    for (int i = 0; i < count; ++i)
+    {
+        if (i > 0 && ((count - i) % 3) == 0)
+            text.push_back(',');
+        text.push_back(digits[static_cast<size_t>(i)]);
+    }
+    return text;
+}
+
+/* One short line for the stage text box. Detail stays in the log. */
+inline std::string formatStepsStageText(bool changeX, long long fromX, long long toX,
+                                        bool changeY, long long fromY, long long toY)
+{
+    std::string line;
+    auto append = [&line](const char *axis, long long from, long long to)
+    {
+        const double pct = from == 0 ? 0.0
+                           : (static_cast<double>(to) - static_cast<double>(from)) * 100.0
+                           / static_cast<double>(from);
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "%s %s -> %s (%+.3f%%)", axis,
+                      formatGroupedInteger(from).c_str(), formatGroupedInteger(to).c_str(), pct);
+        if (!line.empty())
+            line += ". ";
+        line += buf;
+    };
+    if (changeX)
+        append("X", fromX, toX);
+    if (changeY)
+        append("Y", fromY, toY);
+    if (line.empty())
+        return "No change staged.";
+    line += ". Set to apply.";
+    return line;
+}
+
+inline std::string formatMotorStepsLog(long long stepsX, long long stepsY)
+{
+    return "Motor steps/rev X=" + formatGroupedInteger(stepsX) + " Y=" + formatGroupedInteger(stepsY) + ".";
+}
+
+inline std::string formatStepsChangedWarning(const char *axis, long long from, long long to)
+{
+    return std::string("Steps/rev ") + axis + " changed from " + formatGroupedInteger(from) + " to "
+           + formatGroupedInteger(to)
+           + ". The controller keeps this value across power cycles. Re-sync before the next GoTo.";
+}
+
 /* Fills why and returns false when the proposal must not be sent. */
 inline bool explainStepsProposal(long long current, long long proposed, std::string &why)
 {
@@ -106,8 +164,8 @@ inline bool explainStepsProposal(long long current, long long proposed, std::str
                            * 100.0 / static_cast<double>(current);
         char buf[192];
         std::snprintf(buf, sizeof(buf),
-                      "A change of %+.2f%% is larger than the ±5%% limit in one step (%.0f -> %.0f).",
-                      pct, static_cast<double>(current), static_cast<double>(proposed));
+                      "A change of %+.2f%% is larger than the ±5%% limit in one step (%s -> %s).",
+                      pct, formatGroupedInteger(current).c_str(), formatGroupedInteger(proposed).c_str());
         why = buf;
         return false;
     }

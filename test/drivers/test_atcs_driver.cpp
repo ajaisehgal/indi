@@ -342,6 +342,8 @@ class ATCSUnderTest : public ATCS
         using ATCS::publishedMotorValueSteps;
         using ATCS::publishedDrift;
         using ATCS::publishedVerifyPrompt;
+        using ATCS::publishedStagedSteps;
+        using ATCS::publishedStageText;
 };
 
 std::string configFile()
@@ -444,13 +446,13 @@ void setDrift(ATCSUnderTest &driver, double driftX, double driftY, double fracti
     ISNewNumber(driver.getDeviceName(), "ATCS_DRIFT_TRIM", values, names, 4);
 }
 
-void answerVerify(ATCSUnderTest &driver, bool ok)
+void pressStage(ATCSUnderTest &driver, bool set)
 {
-    ISState states[2] = {ok ? ISS_ON : ISS_OFF, ok ? ISS_OFF : ISS_ON};
-    char okName[] = "OK";
+    ISState states[2] = {set ? ISS_ON : ISS_OFF, set ? ISS_OFF : ISS_ON};
+    char setName[] = "SET";
     char cancelName[] = "CANCEL";
-    char *names[2] = {okName, cancelName};
-    ISNewSwitch(driver.getDeviceName(), "ATCS_VERIFY_ACTION", states, names, 2);
+    char *names[2] = {setName, cancelName};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_STEPS_STAGE_ACTION", states, names, 2);
 }
 
 void armSetup(ATCSUnderTest &driver)
@@ -550,6 +552,22 @@ TEST(ATCSDriverTest, driftTrimMathRoundsFastTrackingDown)
     EXPECT_NEAR(measured, 4.787234, 1e-6);
     const long long fromNight = atcl::stepsForRateError(48384000LL, atcl::rateErrorFromDriftArcsecPerMin(4.787234));
     EXPECT_EQ(48128695LL, fromNight);
+
+    const std::string stage = atcl::formatStepsStageText(true, 48384000LL, 48128695LL, false, 0, 0);
+    EXPECT_NE(stage.find("X 48,384,000 -> 48,128,695"), std::string::npos) << stage;
+    EXPECT_NE(stage.find("Set to apply."), std::string::npos) << stage;
+    EXPECT_EQ(stage.find("Verify"), std::string::npos) << stage;
+    EXPECT_LT(stage.size(), 80u) << stage;
+
+    const std::string startup = atcl::formatMotorStepsLog(48384000LL, 48384000LL);
+    EXPECT_EQ(startup, "Motor steps/rev X=48,384,000 Y=48,384,000.");
+    EXPECT_EQ(startup.find("7560"), std::string::npos);
+
+    const std::string changed = atcl::formatStepsChangedWarning("X", 48384000LL, 48128695LL);
+    EXPECT_NE(changed.find("The controller keeps this value across power cycles."), std::string::npos) << changed;
+    EXPECT_NE(changed.find("Re-sync before the next GoTo."), std::string::npos) << changed;
+    EXPECT_EQ(changed.find("flash"), std::string::npos) << changed;
+    EXPECT_EQ(changed.find("Maestro"), std::string::npos) << changed;
 }
 
 TEST(ATCSDriverTest, stepsPerRevRejectedWhileTracking)
@@ -589,7 +607,7 @@ TEST(ATCSDriverTest, stepsPerRevRejectedWhileSlewingOrParking)
     EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
 }
 
-TEST(ATCSDriverTest, stepsPerRevParkedWaitsForVerifyThenReadsBack)
+TEST(ATCSDriverTest, stepsPerRevParkedSetReadsBack)
 {
     FakeATCS mount;
     ASSERT_FALSE(mount.port().empty());
@@ -599,22 +617,12 @@ TEST(ATCSDriverTest, stepsPerRevParkedWaitsForVerifyThenReadsBack)
     mount.clear();
 
     setSteps(driver, 48191235, 48384000);
-    const std::vector<AtclCommand> before = mount.commands();
-    EXPECT_EQ(countMnemonic(before, "MSsx"), 0);
-    EXPECT_EQ(countMnemonic(before, "MSsy"), 0);
-    const std::string prompt = driver.publishedVerifyPrompt();
-    EXPECT_NE(prompt.find("X"), std::string::npos) << prompt;
-    EXPECT_NE(prompt.find("48384000"), std::string::npos) << prompt;
-    EXPECT_NE(prompt.find("48191235"), std::string::npos) << prompt;
-    EXPECT_NE(prompt.find('%'), std::string::npos) << prompt;
-    EXPECT_EQ(driver.publishedStepsState(), IPS_BUSY);
-
-    answerVerify(driver, true);
     const std::vector<AtclCommand> after = mount.commands();
     const std::vector<AtclCommand> wrote = matching(after, {"MSsx"});
     ASSERT_EQ(wrote.size(), 1u) << describe(after);
     EXPECT_EQ(wrote[0].param, "48191235");
     EXPECT_EQ(countMnemonic(after, "MSsy"), 0);
+    EXPECT_EQ(countMnemonic(after, "QAvo"), 0);
     EXPECT_TRUE(readBackAfterSet(after, "MSsx", "MGsx")) << describe(after);
     EXPECT_TRUE(readBackAfterSet(after, "MSsx", "MGsy")) << describe(after);
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48191235);
@@ -622,10 +630,11 @@ TEST(ATCSDriverTest, stepsPerRevParkedWaitsForVerifyThenReadsBack)
     EXPECT_DOUBLE_EQ(driver.publishedStatusSteps(0), 48191235);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48191235);
     EXPECT_EQ(driver.publishedStepsState(), IPS_OK);
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
     EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
 }
 
-TEST(ATCSDriverTest, stepsPerRevCancelAndIdleDoNotWrite)
+TEST(ATCSDriverTest, stepsPerRevIdleSetWritesAndCancelDoesNot)
 {
     FakeATCS mount;
     ASSERT_FALSE(mount.port().empty());
@@ -633,15 +642,17 @@ TEST(ATCSDriverTest, stepsPerRevCancelAndIdleDoNotWrite)
     ASSERT_TRUE(driver.connectTo(mount.port()));
     mount.clear();
 
-    // Idle (not tracking) may ask, and Cancel must not send MSsx.
     EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
-    setSteps(driver, 48500000, 48384000);
-    EXPECT_EQ(driver.publishedStepsState(), IPS_BUSY);
-    answerVerify(driver, false);
+    const double fast = 0.004 * atcl::kSiderealArcsecPerMin;
+    setDrift(driver, fast, 0, 0, 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_DOUBLE_EQ(driver.publishedStagedSteps(0), 48191235);
+    pressStage(driver, false);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     EXPECT_EQ(countMnemonic(mount.commands(), "QAvc"), 0);
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
-    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
 }
 
 TEST(ATCSDriverTest, stepsPerRevRangeIntegerAndFivePercent)
@@ -656,26 +667,26 @@ TEST(ATCSDriverTest, stepsPerRevRangeIntegerAndFivePercent)
     setSteps(driver, 999, 48384000);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
-    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
 
     setSteps(driver, 48384000.4, 48384000);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
 
-    // 6% is over the limit. Exactly 5% may be confirmed, and Cancel sends nothing.
+    // 6% is over the limit and is not staged. Exactly 5% is written by Set.
     setSteps(driver, 51287040, 48384000);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
 
     setSteps(driver, 50803200, 48384000);
-    EXPECT_NE(driver.publishedVerifyPrompt().find("50803200"), std::string::npos) << driver.publishedVerifyPrompt();
-    answerVerify(driver, false);
-    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsx"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "50803200");
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 50803200);
 }
 
-TEST(ATCSDriverTest, driftTrimUsesVerifiedStepsPath)
+TEST(ATCSDriverTest, driftTrimStagesUntilSet)
 {
     FakeATCS mount;
     ASSERT_FALSE(mount.port().empty());
@@ -687,16 +698,20 @@ TEST(ATCSDriverTest, driftTrimUsesVerifiedStepsPath)
     const double fast = 0.004 * atcl::kSiderealArcsecPerMin;
     setDrift(driver, fast, 0, 0, 0);
     EXPECT_DOUBLE_EQ(driver.publishedDrift(0), 0);
-    const std::string prompt = driver.publishedVerifyPrompt();
-    EXPECT_NE(prompt.find("48191235"), std::string::npos) << prompt;
-    EXPECT_NE(prompt.find("X"), std::string::npos) << prompt;
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_DOUBLE_EQ(driver.publishedStagedSteps(0), 48191235);
+    const std::string prompt = driver.publishedStageText();
+    EXPECT_NE(prompt.find("X 48,384,000 -> 48,191,235"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("Set to apply."), std::string::npos) << prompt;
+    EXPECT_EQ(prompt.find("Verify"), std::string::npos) << prompt;
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
 
-    answerVerify(driver, true);
+    pressStage(driver, true);
     const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsx"});
     ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wrote[0].param, "48191235");
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48191235);
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
     EXPECT_TRUE(readBackAfterSet(mount.commands(), "MSsx", "MGsx")) << describe(mount.commands());
 }
 
@@ -712,10 +727,19 @@ TEST(ATCSDriverTest, driftTrimMeasuredRaDecreaseRoundsSteps)
     mount.clear();
 
     setDrift(driver, 4.787234, 0, 0, 0);
-    const std::string prompt = driver.publishedVerifyPrompt();
-    EXPECT_NE(prompt.find("48128695"), std::string::npos) << prompt;
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_DOUBLE_EQ(driver.publishedStagedSteps(0), 48128695);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    answerVerify(driver, true);
+
+    // The same measurement again is computed from the controller, not stacked on the stage.
+    setDrift(driver, 4.787234, 0, 0, 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_DOUBLE_EQ(driver.publishedStagedSteps(0), 48128695);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    const std::string prompt = driver.publishedStageText();
+    EXPECT_EQ(prompt, atcl::formatStepsStageText(true, 48384000LL, 48128695LL, false, 0, 0)) << prompt;
+
+    pressStage(driver, true);
     const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsx"});
     ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wrote[0].param, "48128695");
@@ -733,10 +757,12 @@ TEST(ATCSDriverTest, driftTrimFractionAndDecAxis)
 
     setDrift(driver, 0, 0, 0, 0.004);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    const std::string prompt = driver.publishedVerifyPrompt();
-    EXPECT_NE(prompt.find("Y"), std::string::npos) << prompt;
-    EXPECT_NE(prompt.find("48191235"), std::string::npos) << prompt;
-    answerVerify(driver, true);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsy"), 0);
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(1), 48384000);
+    EXPECT_DOUBLE_EQ(driver.publishedStagedSteps(1), 48191235);
+    const std::string prompt = driver.publishedStageText();
+    EXPECT_NE(prompt.find("Y 48,384,000 -> 48,191,235"), std::string::npos) << prompt;
+    pressStage(driver, true);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     const std::vector<AtclCommand> wrote = matching(mount.commands(), {"MSsy"});
     ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
@@ -746,7 +772,7 @@ TEST(ATCSDriverTest, driftTrimFractionAndDecAxis)
     mount.clear();
     setDrift(driver, 0, 0, 0.06, 0);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
     EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
 }
 
@@ -767,7 +793,8 @@ TEST(ATCSDriverTest, motorValuesDoNotWriteSteps)
 
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
-    EXPECT_TRUE(driver.publishedVerifyPrompt().empty());
+    EXPECT_DOUBLE_EQ(driver.publishedStepsPerRev(0), 48384000);
+    EXPECT_EQ(driver.publishedStageText(), "No change staged.");
 }
 
 int main(int argc, char **argv)
