@@ -37,7 +37,7 @@ namespace atcl
 
 /* Mean sidereal rate, 360 degrees per sidereal day (kSiderealArcsecPerSec).
    Drift is RA-axis arcsec/min (15 arcsec per second of RA, not times cos(Dec)).
-   It is divided by this rate times 60 to get the fractional error f. */
+   It is divided by this rate times 60 to get the rate error f. */
 inline constexpr double kSiderealArcsecPerMin = kSiderealArcsecPerSec * 60.0;
 
 inline constexpr double kMaxStepsChangeFraction = 0.05;

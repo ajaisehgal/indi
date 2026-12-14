@@ -344,13 +344,9 @@ bool ATCS::updateProperties()
         VerifyActionSP.fill(dev, "ATCS_VERIFY_ACTION", "Verify Answer", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         VerifyTimeoutNP[0].fill("TIMEOUT", "Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
         VerifyTimeoutNP.fill(dev, "ATCS_VERIFY_TIMEOUT", "Verify Timeout", TAB_ATCS, IP_RW, 60, IPS_IDLE);
-        /* Positive means the mount tracks FAST (stars drift east; solved RA decreases
-           relative to expected). RA drift is RA-axis arcsec/min (15 x seconds of RA),
-           not multiplied by cos(Dec). Set here only computes the next Steps/rev. */
-        DriftTrimNP[0].fill("DRIFT_X", "RA/X \"/min (+fast, 15x sec RA, not cos Dec)", "%g", -2000, 2000, 0.001, 0);
-        DriftTrimNP[1].fill("DRIFT_Y", "Dec/Y \"/min (+ tracks fast)", "%g", -2000, 2000, 0.001, 0);
-        DriftTrimNP[2].fill("FRACTION_X", "RA/X fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
-        DriftTrimNP[3].fill("FRACTION_Y", "Dec/Y fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
+        /* Positive arcsec/min means the mount tracks fast. Set only stages the next count. */
+        DriftTrimNP[0].fill("DRIFT_X", "RA/X arcsec/min", "%g", -2000, 2000, 0.001, 0);
+        DriftTrimNP[1].fill("DRIFT_Y", "DEC/Y arcsec/min", "%g", -2000, 2000, 0.001, 0);
         DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
         DriftNoteTP[0].fill("TEXT", "Result", "Enter a drift, then Set.");
         DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
@@ -3319,9 +3315,9 @@ long long ATCS::controllerSteps(int axis) const
 
 void ATCS::clearDriftInput(IPState state)
 {
-    if (DriftTrimNP.count() < 4)
+    if (DriftTrimNP.count() < 2)
         return;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 2; ++i)
         DriftTrimNP[i].setValue(0);
     DriftTrimNP.setState(state);
     if (propsDefined_)
@@ -3401,7 +3397,6 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
     DriftTrimNP.update(values, names, n);
 
     const double drift[2] = {DriftTrimNP[0].getValue(), DriftTrimNP[1].getValue()};
-    const double fraction[2] = {DriftTrimNP[2].getValue(), DriftTrimNP[3].getValue()};
     const long long current[2] = {controllerSteps(0), controllerSteps(1)};
     long long requested[2] = {current[0], current[1]};
     bool change[2] = {false, false};
@@ -3409,12 +3404,10 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
 
     for (int axis = 0; axis < 2; ++axis)
     {
-        const bool hasDrift = std::fabs(drift[axis]) > 1e-6;
-        const bool hasFraction = std::fabs(fraction[axis]) > 1e-9;
-        if (!hasDrift && !hasFraction)
+        if (std::fabs(drift[axis]) <= 1e-6)
             continue;
         anyInput = true;
-        const double rateError = hasDrift ? atcl::rateErrorFromDriftArcsecPerMin(drift[axis]) : fraction[axis];
+        const double rateError = atcl::rateErrorFromDriftArcsecPerMin(drift[axis]);
         const long long proposed = atcl::stepsForRateError(current[axis], rateError);
         if (proposed < 0)
         {

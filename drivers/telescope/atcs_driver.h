@@ -370,7 +370,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch MotorYValidSP {2};
         INDI::PropertySwitch EncPolXSP {2};
         INDI::PropertySwitch EncPolYSP {2};
-        INDI::PropertyNumber DriftTrimNP {4};
+        INDI::PropertyNumber DriftTrimNP {2};
         INDI::PropertyText DriftNoteTP {1};
         INDI::PropertyNumber MotorNP {2};
         INDI::PropertyNumber VelocityNP {6};
