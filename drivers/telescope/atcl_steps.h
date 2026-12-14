@@ -117,7 +117,7 @@ inline std::string formatStepsStageText(bool changeX, long long fromX, long long
                            : (static_cast<double>(to) - static_cast<double>(from)) * 100.0
                            / static_cast<double>(from);
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "%s %s -> %s (%+.3f%%)", axis,
+        std::snprintf(buf, sizeof(buf), "%s staged %s -> %s (%+.3f%%)", axis,
                       formatGroupedInteger(from).c_str(), formatGroupedInteger(to).c_str(), pct);
         if (!line.empty())
             line += ". ";
@@ -129,7 +129,18 @@ inline std::string formatStepsStageText(bool changeX, long long fromX, long long
         append("Y", fromY, toY);
     if (line.empty())
         return "Enter a drift, then Set.";
-    line += ". Enter it in Steps/rev, then Set.";
+    line += ". Press Set on Motors to write.";
+    return line;
+}
+
+inline std::string formatDriftStagedLog(bool changeX, long long toX, bool changeY, long long toY)
+{
+    std::string line = "Drift trim staged";
+    if (changeX)
+        line += " X " + formatGroupedInteger(toX);
+    if (changeY)
+        line += " Y " + formatGroupedInteger(toY);
+    line += ". Press Set on Motors to write.";
     return line;
 }
 
