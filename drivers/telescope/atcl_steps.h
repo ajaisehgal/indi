@@ -128,8 +128,8 @@ inline std::string formatStepsStageText(bool changeX, long long fromX, long long
     if (changeY)
         append("Y", fromY, toY);
     if (line.empty())
-        return "No change staged.";
-    line += ". Set to apply.";
+        return "Enter a drift, then Set.";
+    line += ". Enter it in Steps/rev, then Set.";
     return line;
 }
 

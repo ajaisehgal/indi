@@ -55,17 +55,6 @@ bool isYes(const std::string &text)
     return atcl::iequals(text, "Yes");
 }
 
-const atcl::SetupField *stepsField(int axis)
-{
-    const char *element = axis == 0 ? "STEPS_X" : "STEPS_Y";
-    for (int i = 0; i < atcl::kSetupFieldCount; ++i)
-    {
-        if (std::strcmp(atcl::kSetupFields[i].element, element) == 0)
-            return &atcl::kSetupFields[i];
-    }
-    return nullptr;
-}
-
 const char *trackNameForIndex(int index)
 {
     switch (index)
@@ -355,30 +344,16 @@ bool ATCS::updateProperties()
         VerifyActionSP.fill(dev, "ATCS_VERIFY_ACTION", "Verify Answer", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         VerifyTimeoutNP[0].fill("TIMEOUT", "Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
         VerifyTimeoutNP.fill(dev, "ATCS_VERIFY_TIMEOUT", "Verify Timeout", TAB_ATCS, IP_RW, 60, IPS_IDLE);
-        /* Writable steps/rev. The values shown here are always the controller's. A drift trim
-           does not change them; it fills Staged Steps/rev until Set. */
-        const double stepsNowX = setupValue_[0] > 0.0 ? setupValue_[0] : atcl::parseNumber(stepsX_).value_or(0);
-        const double stepsNowY = setupValue_[1] > 0.0 ? setupValue_[1] : atcl::parseNumber(stepsY_).value_or(0);
-        StepsPerRevNP[0].fill("STEPS_X", "Steps/rev X", "%.0f", 1000, 99999998, 1, stepsNowX);
-        StepsPerRevNP[1].fill("STEPS_Y", "Steps/rev Y", "%.0f", 1000, 99999998, 1, stepsNowY);
-        StepsPerRevNP.fill(dev, "ATCS_STEPS_PER_REV", "Steps per Revolution", TAB_ATCS, IP_RW, 60, IPS_IDLE);
         /* Positive means the mount tracks FAST (stars drift east; solved RA decreases
            relative to expected). RA drift is RA-axis arcsec/min (15 x seconds of RA),
-           not multiplied by cos(Dec). Fraction is used only when that axis's drift is 0.
-           The left-hand Steps/rev numbers stay on the controller. A trim only fills Staged. */
+           not multiplied by cos(Dec). Set here only computes the next Steps/rev. */
         DriftTrimNP[0].fill("DRIFT_X", "RA/X \"/min (+fast, 15x sec RA, not cos Dec)", "%g", -2000, 2000, 0.001, 0);
-        StepsStagedNP[0].fill("STAGED_X", "Staged steps/rev X", "%.0f", 0, 99999998, 1, stepsNowX);
-        StepsStagedNP[1].fill("STAGED_Y", "Staged steps/rev Y", "%.0f", 0, 99999998, 1, stepsNowY);
-        StepsStagedNP.fill(dev, "ATCS_STEPS_STAGED", "Staged Steps/rev", TAB_ATCS, IP_RO, 60, IPS_IDLE);
-        StepsStageTP[0].fill("TEXT", "Stage", "No change staged.");
-        StepsStageTP.fill(dev, "ATCS_STEPS_STAGE", "Steps/rev Stage", TAB_ATCS, IP_RO, 60, IPS_IDLE);
-        StepsStageSP[0].fill("SET", "Set", ISS_OFF);
-        StepsStageSP[1].fill("CANCEL", "Cancel", ISS_OFF);
-        StepsStageSP.fill(dev, "ATCS_STEPS_STAGE_ACTION", "Staged Steps", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         DriftTrimNP[1].fill("DRIFT_Y", "Dec/Y \"/min (+ tracks fast)", "%g", -2000, 2000, 0.001, 0);
         DriftTrimNP[2].fill("FRACTION_X", "RA/X fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
         DriftTrimNP[3].fill("FRACTION_Y", "Dec/Y fraction (+ fast if drift 0)", "%g", -0.2, 0.2, 0.0001, 0);
-        DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", TAB_ATCS, IP_RW, 60, IPS_IDLE);
+        DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
+        DriftNoteTP[0].fill("TEXT", "Result", "Enter a drift, then Set.");
+        DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
 
         ControllerTP[0].fill("ID", "Controller", "");
         ControllerTP.fill(dev, "ATCS_CONTROLLER", "Controller", TAB_ATCS, IP_RO, 60, IPS_IDLE);
@@ -601,16 +576,6 @@ bool ATCS::updateProperties()
         defineProperty(VerifyTextTP);
         defineProperty(VerifyActionSP);
         defineProperty(VerifyTimeoutNP);
-        defineProperty(StepsPerRevNP);
-        defineProperty(StepsStagedNP);
-        defineProperty(StepsStageTP);
-        defineProperty(StepsStageSP);
-        defineProperty(DriftTrimNP);
-        LOG_INFO("Drift trim sign: positive arcsec/min means the mount tracks FAST "
-                 "(stars drift east; solved RA decreases relative to expected). "
-                 "RA drift is RA-axis arcsec/min (15 x seconds of RA), not multiplied by cos(Dec). "
-                 "Proposed steps/rev = round(current / (1+f)) from the controller value, shown as Staged. "
-                 "Press Set on Staged Steps to write it. Cancel discards it. Nothing is sent until Set.");
         defineProperty(ControllerTP);
         defineProperty(LinkTP);
         defineProperty(MessageTP);
@@ -659,6 +624,16 @@ bool ATCS::updateProperties()
             }
             np.fill(dev, spec.property, spec.label, spec.tab, IP_RW, 60, IPS_IDLE);
             defineProperty(np);
+            if (g == 0)
+            {
+                defineProperty(DriftTrimNP);
+                defineProperty(DriftNoteTP);
+                LOG_INFO("Drift trim sign: positive arcsec/min means the mount tracks FAST "
+                         "(stars drift east; solved RA decreases relative to expected). "
+                         "RA drift is RA-axis arcsec/min (15 x seconds of RA), not multiplied by cos(Dec). "
+                         "Set on Drift Trim only computes the next count. Type it into Steps/rev and press Set. "
+                         "Nothing is sent until that Set.");
+            }
         }
         for (int c = 0; c < atcl::kChoiceCount; ++c)
         {
@@ -758,13 +733,8 @@ bool ATCS::updateProperties()
         deleteProperty(VerifyTextTP);
         deleteProperty(VerifyActionSP);
         deleteProperty(VerifyTimeoutNP);
-        deleteProperty(StepsPerRevNP);
-        deleteProperty(StepsStagedNP);
-        deleteProperty(StepsStageTP);
-        deleteProperty(StepsStageSP);
         deleteProperty(DriftTrimNP);
-        stepsProposedAxis_[0] = false;
-        stepsProposedAxis_[1] = false;
+        deleteProperty(DriftNoteTP);
         deleteProperty(ControllerTP);
         deleteProperty(LinkTP);
         deleteProperty(MessageTP);
@@ -1070,14 +1040,6 @@ bool ATCS::establish(int enterAttempts)
     /* PrimeTCS-Ui firmware 4.00.103 answers ATCL straight away, and Maestro never sends 0xB1 to it.
        Send the enter byte only when the first command gets no reply, as DOC-11 describes for ACL mode. */
     session_->setPacketSeq(false);
-    /* A link retry must not keep an unconfirmed steps/rev edit. The controller's own
-       prompt, if any, is read again below. */
-    if (stepsProposedAxis_[0] || stepsProposedAxis_[1])
-    {
-        stepsProposedAxis_[0] = false;
-        stepsProposedAxis_[1] = false;
-        publishStage();
-    }
     ExecResult seq = exec(atcl::kGetPacketSeq, "X");
     if (seq.kind == atcl::ReplyKind::Timeout)
     {
@@ -1472,10 +1434,6 @@ bool ATCS::applySetupGroup(int group, const double previous[])
         const int index = spec.begin + i;
         const double now = np[i].getValue();
         if (std::fabs(now - previous[i]) < 0.001)
-            continue;
-        /* Steps/rev are written only by Set on ATCS_STEPS_PER_REV or on Staged Steps. */
-        if (std::strcmp(atcl::kSetupFields[index].element, "STEPS_X") == 0 ||
-                std::strcmp(atcl::kSetupFields[index].element, "STEPS_Y") == 0)
             continue;
         if (!execOk(atcl::kSetupFields[index].setMnem, formatSetupValue(atcl::kSetupFields[index], now)))
         {
@@ -3359,31 +3317,6 @@ long long ATCS::controllerSteps(int axis) const
     return steps;
 }
 
-void ATCS::publishControllerSteps(IPState state)
-{
-    const double x = static_cast<double>(controllerSteps(0));
-    const double y = static_cast<double>(controllerSteps(1));
-    if (propsDefined_ && StepsPerRevNP.count() >= 2)
-    {
-        StepsPerRevNP[0].setValue(x);
-        StepsPerRevNP[1].setValue(y);
-        StepsPerRevNP.setState(state);
-        StepsPerRevNP.apply();
-    }
-    if (propsDefined_ && MotorNP.count() >= 2)
-    {
-        MotorNP[0].setValue(x);
-        MotorNP[1].setValue(y);
-        MotorNP.apply();
-    }
-    if (propsDefined_ && MotorValuesNP.count() >= 2)
-    {
-        MotorValuesNP[0].setValue(x);
-        MotorValuesNP[1].setValue(y);
-        MotorValuesNP.apply();
-    }
-}
-
 void ATCS::clearDriftInput(IPState state)
 {
     if (DriftTrimNP.count() < 4)
@@ -3405,236 +3338,42 @@ bool ATCS::controllerVerifyBlocksSteps()
     return false;
 }
 
-void ATCS::publishStage()
+void ATCS::publishDriftNote(const std::string &text, IPState state)
 {
-    if (!propsDefined_)
+    if (!propsDefined_ || DriftNoteTP.count() < 1)
         return;
-    const bool staged = stepsProposedAxis_[0] || stepsProposedAxis_[1];
-    if (StepsStagedNP.count() >= 2)
-    {
-        for (int axis = 0; axis < 2; ++axis)
-        {
-            long long shown = controllerSteps(axis);
-            if (staged)
-                shown = stepsProposedAxis_[axis] ? stepsProposed_[axis] : stepsHeld_[axis];
-            StepsStagedNP[axis].setValue(static_cast<double>(shown));
-        }
-        StepsStagedNP.setState(staged ? IPS_BUSY : IPS_IDLE);
-        StepsStagedNP.apply();
-    }
-    if (StepsStageTP.count() >= 1)
-    {
-        const std::string line = staged ? atcl::formatStepsStageText(stepsProposedAxis_[0], stepsHeld_[0], stepsProposed_[0],
-                                 stepsProposedAxis_[1], stepsHeld_[1], stepsProposed_[1])
-                                 : "No change staged.";
-        StepsStageTP[0].setText(line.c_str());
-        StepsStageTP.setState(staged ? IPS_BUSY : IPS_IDLE);
-        StepsStageTP.apply();
-    }
+    DriftNoteTP[0].setText(text.c_str());
+    DriftNoteTP.setState(state);
+    DriftNoteTP.apply();
 }
 
-bool ATCS::stageSteps(const long long current[2], const long long requested[2], const bool change[2])
+void ATCS::readBackSteps()
 {
-    bool any = false;
-    for (int axis = 0; axis < 2; ++axis)
-    {
-        stepsHeld_[axis] = current[axis];
-        stepsProposedAxis_[axis] = change[axis];
-        stepsProposed_[axis] = change[axis] ? requested[axis] : current[axis];
-        if (change[axis])
-            any = true;
-    }
-    if (!any)
-        return false;
-    const std::string line = atcl::formatStepsStageText(change[0], current[0], requested[0], change[1], current[1],
-                             requested[1]);
-    LOGF_INFO("%s", line.c_str());
-    publishStage();
-    return true;
-}
-
-void ATCS::clearStage()
-{
-    stepsProposedAxis_[0] = false;
-    stepsProposedAxis_[1] = false;
-    publishStage();
-}
-
-bool ATCS::writeSteps(const long long from[2], const long long to[2], const bool change[2])
-{
-    const char *motion = nullptr;
-    if (!stepsMotionAllowed(motion))
-    {
-        LOGF_ERROR("Steps/rev not written. %s", motion);
-        publishControllerSteps(IPS_ALERT);
-        return false;
-    }
-    if (controllerVerifyBlocksSteps())
-    {
-        publishControllerSteps(IPS_ALERT);
-        return false;
-    }
-
-    /* MSsx/MSsy are stored by the controller across a power cycle. No extra save is sent. */
-    int sent[2];
-    int nsent = 0;
-    for (int axis = 0; axis < 2; ++axis)
-    {
-        if (!change[axis])
-            continue;
-        std::string why;
-        if (!atcl::explainStepsProposal(controllerSteps(axis), to[axis], why))
-        {
-            LOGF_ERROR("Steps/rev %s not written. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
-            publishControllerSteps(IPS_ALERT);
-            return false;
-        }
-        const atcl::SetupField *field = stepsField(axis);
-        if (field == nullptr)
-        {
-            LOG_ERROR("Steps/rev field is missing from the setup catalog. Nothing was sent.");
-            publishControllerSteps(IPS_ALERT);
-            return false;
-        }
-        const std::string param = formatSetupValue(*field, static_cast<double>(to[axis]));
-        if (!execOk(field->setMnem, param))
-        {
-            for (int j = nsent - 1; j >= 0; --j)
-            {
-                const int back = sent[j];
-                const atcl::SetupField *previous = stepsField(back);
-                if (previous == nullptr)
-                    continue;
-                execOk(previous->setMnem, formatSetupValue(*previous, static_cast<double>(from[back])));
-            }
-            LOG_ERROR("The controller rejected the steps/rev write. The previous value was sent back where a write had already succeeded.");
-            publishControllerSteps(IPS_ALERT);
-            return false;
-        }
-        sent[nsent++] = axis;
-    }
-    if (nsent == 0)
-    {
-        publishControllerSteps(IPS_IDLE);
-        LOG_INFO("Steps/rev already match the controller. Nothing was sent.");
-        return true;
-    }
-
     const char *getMnem[2] = {atcl::kGetStepsX, atcl::kGetStepsY};
     std::string *stored[2] = {&stepsX_, &stepsY_};
     for (int axis = 0; axis < 2; ++axis)
     {
-        std::string text;
-        if (!readText(getMnem[axis], text))
+        std::string reply;
+        if (!readText(getMnem[axis], reply))
         {
             LOGF_ERROR("Steps/rev %s read-back (%s) failed.", axis == 0 ? "X" : "Y", getMnem[axis]);
             continue;
         }
-        *stored[axis] = text;
-        if (auto parsed = atcl::parseInteger(text))
+        *stored[axis] = reply;
+        if (auto parsed = atcl::parseInteger(reply))
             setupValue_[axis] = static_cast<double>(*parsed);
     }
-
-    publishControllerSteps(IPS_OK);
-    for (int axis = 0; axis < 2; ++axis)
+    if (propsDefined_ && MotorValuesNP.count() >= 2)
     {
-        if (!change[axis])
-            continue;
-        const std::string warning = atcl::formatStepsChangedWarning(axis == 0 ? "X" : "Y", from[axis], controllerSteps(axis));
-        LOGF_WARN("%s", warning.c_str());
+        MotorValuesNP[0].setValue(setupValue_[0]);
+        MotorValuesNP[1].setValue(setupValue_[1]);
     }
-    return true;
-}
-
-bool ATCS::writeStagedSteps()
-{
-    if (!stepsProposedAxis_[0] && !stepsProposedAxis_[1])
+    if (propsDefined_ && MotorNP.count() >= 2)
     {
-        LOG_INFO("No staged steps/rev. Nothing was sent.");
-        publishStage();
-        return false;
+        MotorNP[0].setValue(setupValue_[0]);
+        MotorNP[1].setValue(setupValue_[1]);
+        MotorNP.apply();
     }
-    const bool change[2] = {stepsProposedAxis_[0], stepsProposedAxis_[1]};
-    const long long proposed[2] = {stepsProposed_[0], stepsProposed_[1]};
-    const long long held[2] = {stepsHeld_[0], stepsHeld_[1]};
-    if (!writeSteps(held, proposed, change))
-        return false;
-    clearStage();
-    return true;
-}
-
-bool ATCS::handleStepsPerRev(double values[], char *names[], int n)
-{
-    if (!propsDefined_)
-        return true;
-
-    const long long current[2] = {controllerSteps(0), controllerSteps(1)};
-    long long requested[2] = {current[0], current[1]};
-    bool touched[2] = {false, false};
-
-    for (int i = 0; i < n; ++i)
-    {
-        if (names[i] == nullptr)
-            continue;
-        int axis = -1;
-        if (std::strcmp(names[i], "STEPS_X") == 0)
-            axis = 0;
-        else if (std::strcmp(names[i], "STEPS_Y") == 0)
-            axis = 1;
-        else
-            continue;
-        touched[axis] = true;
-        long long whole = 0;
-        if (!atcl::isWholeSteps(values[i], whole))
-        {
-            LOGF_ERROR("Steps/rev %s must be a whole number from %.0f to %.0f. Nothing was sent.",
-                       axis == 0 ? "X" : "Y",
-                       static_cast<double>(atcl::kStepsPerRevMin),
-                       static_cast<double>(atcl::kStepsPerRevMax));
-            publishControllerSteps(IPS_ALERT);
-            return true;
-        }
-        requested[axis] = whole;
-    }
-
-    if (!touched[0] && !touched[1])
-    {
-        LOG_ERROR("Steps/rev not changed. The message had no STEPS_X or STEPS_Y element. Nothing was sent.");
-        publishControllerSteps(IPS_ALERT);
-        return true;
-    }
-
-    const char *motion = nullptr;
-    if (!stepsMotionAllowed(motion))
-    {
-        LOGF_ERROR("Steps/rev not changed. %s", motion);
-        publishControllerSteps(IPS_ALERT);
-        return true;
-    }
-
-    bool change[2] = {false, false};
-    for (int axis = 0; axis < 2; ++axis)
-    {
-        if (!touched[axis] || requested[axis] == current[axis])
-            continue;
-        std::string why;
-        if (!atcl::explainStepsProposal(current[axis], requested[axis], why))
-        {
-            LOGF_ERROR("Steps/rev %s not changed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
-            publishControllerSteps(IPS_ALERT);
-            return true;
-        }
-        change[axis] = true;
-    }
-    if (!change[0] && !change[1])
-    {
-        LOG_INFO("Steps/rev already match the controller. Nothing was sent.");
-        publishControllerSteps(IPS_OK);
-        return true;
-    }
-    if (writeSteps(current, requested, change))
-        clearStage();
-    return true;
 }
 
 bool ATCS::handleDriftTrim(double values[], char *names[], int n)
@@ -3690,6 +3429,7 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
             LOGF_ERROR("Drift trim %s could not be turned into a steps/rev count. Nothing was sent.",
                        axis == 0 ? "X" : "Y");
             clearDriftInput(IPS_ALERT);
+            publishDriftNote("Enter a drift, then Set.", IPS_ALERT);
             return true;
         }
         if (proposed == current[axis])
@@ -3697,8 +3437,9 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
         std::string why;
         if (!atcl::explainStepsProposal(current[axis], proposed, why))
         {
-            LOGF_ERROR("Drift trim %s not staged. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+            LOGF_ERROR("Drift trim %s not computed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
             clearDriftInput(IPS_ALERT);
+            publishDriftNote("Enter a drift, then Set.", IPS_ALERT);
             return true;
         }
         requested[axis] = proposed;
@@ -3709,31 +3450,21 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
     if (!anyInput)
     {
         LOG_INFO("No drift was entered. Use arcsec/min (positive = mount tracks fast) or, when that is 0, a fractional rate error. Nothing was sent.");
+        publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
         return true;
     }
     if (!change[0] && !change[1])
     {
         LOG_INFO("That rate error changes steps/rev by less than one count. Nothing was sent.");
+        publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
         return true;
     }
-    stageSteps(current, requested, change);
-    return true;
-}
-
-bool ATCS::handleStageAction(ISState *states, char *names[], int n)
-{
-    StepsStageSP.update(states, names, n);
-    const bool set = StepsStageSP[0].getState() == ISS_ON;
-    StepsStageSP.reset();
-    StepsStageSP.setState(IPS_OK);
-    StepsStageSP.apply();
-    if (!set)
-    {
-        clearStage();
-        LOG_INFO("Staged steps/rev cancelled. Nothing was sent.");
-        return true;
-    }
-    writeStagedSteps();
+    const std::string note = atcl::formatStepsStageText(change[0], current[0], requested[0], change[1], current[1],
+                             requested[1]);
+    LOGF_INFO("%s", note.c_str());
+    if (const char *motion = nullptr; !stepsMotionAllowed(motion))
+        LOGF_WARN("Steps/rev Set is refused until the mount is parked or idle. %s", motion);
+    publishDriftNote(note, IPS_BUSY);
     return true;
 }
 
@@ -3867,8 +3598,6 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             LOGF_INFO("UT1-UTC is %+.3f s.", ut1Sec_);
             return true;
         }
-        if (propsDefined_ && StepsPerRevNP.isNameMatch(name))
-            return handleStepsPerRev(values, names, n);
         if (propsDefined_ && DriftTrimNP.isNameMatch(name))
             return handleDriftTrim(values, names, n);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
@@ -3888,27 +3617,52 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             for (int i = 0; i < count; ++i)
                 previous[i] = np[i].getValue();
             np.update(values, names, n);
-            bool stepsRequested = false;
-            bool otherRequested = false;
+            bool stepsChanged = false;
+            bool stepsRejected = false;
+            bool otherChanged = false;
+            long long stepsFrom[2] = {0, 0};
+            bool stepsAxis[2] = {false, false};
             for (int i = 0; i < count; ++i)
             {
                 const atcl::SetupField &field = atcl::kSetupFields[atcl::kSetupGroups[g].begin + i];
                 const bool steps = std::strcmp(field.element, "STEPS_X") == 0 || std::strcmp(field.element, "STEPS_Y") == 0;
                 if (std::fabs(np[i].getValue() - previous[i]) < 0.001)
                     continue;
-                if (steps)
+                if (!steps)
                 {
-                    stepsRequested = true;
-                    np[i].setValue(previous[i]);
+                    otherChanged = true;
+                    continue;
                 }
-                else
-                    otherRequested = true;
+                const int axis = std::strcmp(field.element, "STEPS_Y") == 0 ? 1 : 0;
+                long long proposed = 0;
+                std::string why;
+                const long long current = static_cast<long long>(std::llround(previous[i]));
+                const char *motion = nullptr;
+                if (!atcl::isWholeSteps(np[i].getValue(), proposed))
+                    why = "Steps/rev must be a whole number.";
+                else if (atcl::explainStepsProposal(current, proposed, why))
+                {
+                    if (!stepsMotionAllowed(motion))
+                        why = motion;
+                    else if (verifyPending_)
+                        why = "Answer the controller's verify prompt on the ATCS tab first.";
+                    else
+                        why.clear();
+                }
+                if (!why.empty())
+                {
+                    LOGF_ERROR("Steps/rev %s not changed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+                    np[i].setValue(previous[i]);
+                    stepsRejected = true;
+                    continue;
+                }
+                stepsChanged = true;
+                stepsAxis[axis] = true;
+                stepsFrom[axis] = current;
             }
-            if (stepsRequested)
-                LOG_ERROR("Steps/rev are not written from this property. Set ATCS_STEPS_PER_REV, or stage a drift trim and press Set. Nothing was sent for steps/rev.");
-            if (stepsRequested && !otherRequested)
+            if (!stepsChanged && !otherChanged)
             {
-                np.setState(IPS_ALERT);
+                np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
                 np.apply();
                 return true;
             }
@@ -3921,9 +3675,25 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 LOG_ERROR("A setup value was rejected. The previous values are restored.");
                 return true;
             }
-            np.setState(IPS_OK);
+            if (stepsChanged)
+            {
+                readBackSteps();
+                for (int i = 0; i < count && i < 2; ++i)
+                    np[i].setValue(setupValue_[atcl::kSetupGroups[g].begin + i]);
+                for (int axis = 0; axis < 2; ++axis)
+                {
+                    if (!stepsAxis[axis])
+                        continue;
+                    const std::string warning = atcl::formatStepsChangedWarning(axis == 0 ? "X" : "Y", stepsFrom[axis],
+                                                controllerSteps(axis));
+                    LOGF_WARN("%s", warning.c_str());
+                }
+                publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
+            }
+            np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();
-            LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
+            if (!stepsChanged)
+                LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
             return true;
         }
         if (VerifyTimeoutNP.isNameMatch(name))
@@ -4350,8 +4120,6 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             LOG_WARN("KILL ALL MOTION. All motion killed and track rate set to Drift.");
             return true;
         }
-        if (propsDefined_ && StepsStageSP.isNameMatch(name))
-            return handleStageAction(states, names, n);
         if (propsDefined_ && VerifyActionSP.isNameMatch(name))
         {
             VerifyActionSP.update(states, names, n);
