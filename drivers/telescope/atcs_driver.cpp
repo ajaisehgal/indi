@@ -231,12 +231,12 @@ bool ATCS::initProperties()
     TimePolicySP.fill(getDeviceName(), "ATCS_TIME_POLICY", "Time Policy", OPTIONS_TAB, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
 
     LocationPolicySP[0].fill("READ_ONLY", "Read controller", ISS_ON);
-    LocationPolicySP[1].fill("PUSH_SITE", "Push to selected site", ISS_OFF);
+    LocationPolicySP[1].fill("PUSH_SITE", "Push to site", ISS_OFF);
     LocationPolicySP.fill(getDeviceName(), "ATCS_LOCATION_POLICY", "Location Policy", OPTIONS_TAB, IP_RW, ISR_1OFMANY, 60,
                           IPS_IDLE);
 
-    DisconnectPolicySP[0].fill("KEEP", "Keep tracking and GoTo", ISS_ON);
-    DisconnectPolicySP[1].fill("STOP", "Stop motion on disconnect", ISS_OFF);
+    DisconnectPolicySP[0].fill("KEEP", "Keep tracking/GoTo", ISS_ON);
+    DisconnectPolicySP[1].fill("STOP", "Stop on disconnect", ISS_OFF);
     DisconnectPolicySP.fill(getDeviceName(), "ATCS_ON_DISCONNECT", "On Disconnect", OPTIONS_TAB, IP_RW, ISR_1OFMANY, 60,
                             IPS_IDLE);
 
@@ -265,7 +265,7 @@ bool ATCS::initProperties()
     NetSubnetTP.fill(getDeviceName(), "ATCS_NET_SUBNET", "Subnet", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
     NetGatewayTP[0].fill("GATEWAY", "Gateway", "0.0.0.0");
     NetGatewayTP.fill(getDeviceName(), "ATCS_NET_GATEWAY", "Gateway", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
-    NetPasscodeTP[0].fill("PASSCODE", "Passcode (plain text)", "");
+    NetPasscodeTP[0].fill("PASSCODE", "Passcode (text)", "");
     NetPasscodeTP.fill(getDeviceName(), "ATCS_NET_PASSCODE", "ATCP Passcode", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
     return true;
 }
@@ -350,7 +350,7 @@ bool ATCS::updateProperties()
         DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
         DriftNoteTP[0].fill("X", "X", "-");
         DriftNoteTP[1].fill("Y", "Y", "-");
-        DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result (Set Motors to write)", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
+        DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
 
         ControllerTP[0].fill("ID", "Controller", "");
         ControllerTP.fill(dev, "ATCS_CONTROLLER", "Controller", TAB_ATCS, IP_RO, 60, IPS_IDLE);
@@ -418,7 +418,7 @@ bool ATCS::updateProperties()
         for (int i = 0; i < 6; ++i)
             VelocityNP[i].fill(velName[i], velLabel[i], "%.3f", 0, 36000, 0,
                                atcl::parseAngularRate(*velText[i]).value_or(0));
-        VelocityNP.fill(dev, "ATCS_VELOCITIES", "Velocities (arcsec/s)", MOTION_TAB, IP_RO, 60, IPS_IDLE);
+        VelocityNP.fill(dev, "ATCS_VELOCITIES", "Velocities (\"/s)", MOTION_TAB, IP_RO, 60, IPS_IDLE);
 
         GuideRateNP[0].fill("RATE", "Guide (\")", "%.3f", 0.1, 7200, 0.1, guideRate_);
         GuideRateNP.fill(dev, "ATCS_GUIDE_RATE", "AG Guide Rate", MOTION_TAB, IP_RW, 60, IPS_IDLE);
@@ -450,7 +450,7 @@ bool ATCS::updateProperties()
         GpsTP[2].fill("POSITION", "Position source", "");
         GpsTP[3].fill("LATITUDE", "GPS latitude", "");
         GpsTP[4].fill("LONGITUDE", "GPS longitude", "");
-        GpsTP[5].fill("ELEVATION", "Elevation above sea level", "");
+        GpsTP[5].fill("ELEVATION", "Elevation (m)", "");
         GpsTP.fill(dev, "ATCS_GPS", "GPS", SITE_TAB, IP_RO, 60, IPS_IDLE);
         PowerTP[0].fill("POWER", "Supply", "");
         PowerTP.fill(dev, "ATCS_POWER", "Supply", TAB_STATUS, IP_RO, 60, IPS_IDLE);
@@ -493,10 +493,10 @@ bool ATCS::updateProperties()
                        IPS_IDLE);
         ConsistDecSP[0].fill("North", "North", consistDec_ == "South" ? ISS_OFF : ISS_ON);
         ConsistDecSP[1].fill("South", "South", consistDec_ == "South" ? ISS_ON : ISS_OFF);
-        ConsistDecSP.fill(dev, "ATCS_CONSISTENT_DEC", "Consistent Approach Dec", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
+        ConsistDecSP.fill(dev, "ATCS_CONSISTENT_DEC", "Approach Dec", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
                           IPS_IDLE);
         ConsistOffsetNP[0].fill("OFFSET", "Offset (arcmin)", "%g", 1, 60, 1, consistOffset_);
-        ConsistOffsetNP.fill(dev, "ATCS_CONSISTENT_OFFSET", "Consistent Approach Offset", MOTION_TAB, IP_RW, 60, IPS_IDLE);
+        ConsistOffsetNP.fill(dev, "ATCS_CONSISTENT_OFFSET", "Approach Offset", MOTION_TAB, IP_RW, 60, IPS_IDLE);
         for (int i = 0; i < 7; ++i)
         {
             char id[2] = {static_cast<char>('1' + i), '\0'};
@@ -526,7 +526,7 @@ bool ATCS::updateProperties()
         FaultConfirmSP[0].fill("NO", "Not armed", ISS_ON);
         FaultConfirmSP[1].fill("ARM", "Arm clear", ISS_OFF);
         FaultConfirmSP.fill(dev, "ATCS_FAULT_CONFIRM", "Fault Clear Arm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
-        FaultClearSP[0].fill("CLEAR", "Clear stall/overcurrent/overspeed", ISS_OFF);
+        FaultClearSP[0].fill("CLEAR", "Clear faults", ISS_OFF);
         FaultClearSP.fill(dev, "ATCS_FAULT_CLEAR", "Clear Event Faults", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
         AlignConfirmSP[0].fill("NO", "Not armed", ISS_ON);
@@ -536,9 +536,9 @@ bool ATCS::updateProperties()
         AlignActionSP.fill(dev, "ATCS_ALIGN_ACTION", "Void Alignment", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
         AlignActionsSP[0].fill("FIND_HOME", "Find home and align", ISS_OFF);
-        AlignActionsSP[1].fill("FROM_HOME", "Align from home (already at home)", ISS_OFF);
-        AlignActionsSP[2].fill("FROM_LAST", "Align from last position", ISS_OFF);
-        AlignActionsSP[3].fill("FROM_START", "Align from starting position", ISS_OFF);
+        AlignActionsSP[1].fill("FROM_HOME", "Align from home", ISS_OFF);
+        AlignActionsSP[2].fill("FROM_LAST", "Align from last", ISS_OFF);
+        AlignActionsSP[3].fill("FROM_START", "Align from start", ISS_OFF);
         AlignActionsSP.fill(dev, "ATCS_ALIGNMENT_ACTIONS", "Align", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
         {
@@ -559,9 +559,9 @@ bool ATCS::updateProperties()
         AlignAltAzSP.fill(dev, "ATCS_ALIGN_ALTAZ_GO", "Align at Alt/Az", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
         HomeConfirmSP[0].fill("NO", "Not at the telescope", ISS_ON);
-        HomeConfirmSP[1].fill("AT_TELESCOPE", "I am at the telescope", ISS_OFF);
-        HomeConfirmSP.fill(dev, "ATCS_HOME_CONFIRM", "Home Discover Confirm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
-        HomeDiscoverSP[0].fill("DISCOVER", "Discover home indexes", ISS_OFF);
+        HomeConfirmSP[1].fill("AT_TELESCOPE", "At the telescope", ISS_OFF);
+        HomeConfirmSP.fill(dev, "ATCS_HOME_CONFIRM", "Discover Confirm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+        HomeDiscoverSP[0].fill("DISCOVER", "Discover indexes", ISS_OFF);
         HomeDiscoverSP.fill(dev, "ATCS_HOME_DISCOVER", "Home Discover", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         LedNP[0].fill("LEVEL", "Level (0-8)", "%.0f", 0, 8, 1, ledBrightness_);
         LedNP.fill(dev, "ATCS_LED_BRIGHTNESS", "LED Brightness", TAB_ATCS, IP_RW, 60, IPS_IDLE);
@@ -596,8 +596,8 @@ bool ATCS::updateProperties()
         defineProperty(PointingTP);
         defineProperty(RefractionNP);
         /* Defined ahead of the setup groups so they head the Pointing tab. */
-        PointingFileSP[0].fill("SAVE", "Save pointing parameters", ISS_OFF);
-        PointingFileSP[1].fill("LOAD", "Load pointing parameters", ISS_OFF);
+        PointingFileSP[0].fill("SAVE", "Save pointing", ISS_OFF);
+        PointingFileSP[1].fill("LOAD", "Load pointing", ISS_OFF);
         PointingFileSP.fill(dev, "ATCS_POINTING_FILE_ACTION", "Pointing Parameters", atcl::kPointingTab, IP_RW, ISR_ATMOST1,
                             60, IPS_IDLE);
         defineProperty(PointingFileTP);
@@ -2688,7 +2688,7 @@ bool ATCS::Sync(double ra, double dec)
                            (syncMode_ == SyncMode::Auto && atcl::autoModeAligns(alignState_));
     if (wantAlign && atcl::alignmentTypeRefusesSyncAlign(alignType_))
     {
-        LOGF_ERROR("Align-from-sync is refused for alignment type %s. NearlyPolar and NearlyAltAz do not take a single RA/Dec sync (AFcn). Use Find home and align, Align from starting position, or Align at this Alt/Az.",
+        LOGF_ERROR("Align-from-sync is refused for alignment type %s. NearlyPolar and NearlyAltAz do not take a single RA/Dec sync (AFcn). Use Find home and align, Align from start, or Align at this Alt/Az.",
                    alignType_.c_str());
         return false;
     }
@@ -4453,7 +4453,7 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             HomeDiscoverSP.reset();
             if (HomeConfirmSP[1].getState() != ISS_ON)
             {
-                LOG_ERROR("Home discover moves the mount. Set 'I am at the telescope' first.");
+                LOG_ERROR("Home discover moves the mount. Set 'At the telescope' first.");
                 HomeDiscoverSP.setState(IPS_ALERT);
             }
             else if (execOk(atcl::kHomeDiscover))

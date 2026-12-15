@@ -58,7 +58,7 @@ inline constexpr StartPosition kNonFullStartPositions[] =
     {"None", "None"},
     {"DueEast", "Due east"},
     {"DueWest", "Due west"},
-    {"AtPoleMeridian", "At the pole on the meridian"},
+    {"AtPoleMeridian", "Pole on meridian"},
     {"AtZenith", "At zenith"},
     {"DueNorth", "Due north"},
     {"DueSouth", "Due south"},
