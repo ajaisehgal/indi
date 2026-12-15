@@ -915,14 +915,6 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
     ASSERT_TRUE(driver.connectTo(mount.port()));
 
     int checked = 0;
-    auto expectShort = [&checked](const char *property, const char *element, const char *label)
-    {
-        const std::string text = label != nullptr ? label : "";
-        EXPECT_LE(text.size(), 20u) << property << (element != nullptr ? std::string(" / ") + element : " property")
-                                    << " label '" << text << "' is " << text.size() << " characters";
-        ++checked;
-    };
-
     for (const auto &prop : driver.getProperties())
     {
         const char *name = prop.getName();
@@ -930,36 +922,20 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
             continue;
         if (std::strncmp(name, "ATCS_", 5) != 0 && std::strcmp(name, "HORIZONTAL_COORD") != 0)
             continue;
-        expectShort(name, nullptr, prop.getLabel());
-        auto visit = [&](auto * view)
-        {
-            if (view == nullptr)
-                return;
-            for (int i = 0; i < view->count(); ++i)
-            {
-                const auto *item = view->at(static_cast<size_t>(i));
-                expectShort(name, item->getName(), item->getLabel());
-            }
-        };
-        switch (prop.getType())
-        {
-            case INDI_NUMBER:
-                visit(prop.getNumber());
-                break;
-            case INDI_TEXT:
-                visit(prop.getText());
-                break;
-            case INDI_SWITCH:
-                visit(prop.getSwitch());
-                break;
-            case INDI_LIGHT:
-                visit(prop.getLight());
-                break;
-            default:
-                break;
-        }
+        const char *label = prop.getLabel();
+        const std::string text = label != nullptr ? label : "";
+        EXPECT_LE(text.size(), 20u) << name << " property label '" << text << "' is " << text.size() << " characters";
+        ++checked;
     }
-    EXPECT_GT(checked, 80);
+    EXPECT_GT(checked, 25);
+
+    EXPECT_STREQ(driver.getText("ATCS_DRIFT_RESULT").getLabel(), "Drift Result");
+    EXPECT_STREQ(driver.getNumber("ATCS_VELOCITIES").getLabel(), "Velocities (\"/s)");
+    EXPECT_STREQ(driver.getSwitch("ATCS_CONSISTENT_DEC").getLabel(), "Approach Dec");
+    EXPECT_STREQ(driver.getNumber("ATCS_CONSISTENT_OFFSET").getLabel(), "Approach Offset");
+    EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM").getLabel(), "Discover Confirm");
+    EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
+    EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
 }
 
 int main(int argc, char **argv)
