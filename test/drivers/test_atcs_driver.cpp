@@ -907,6 +907,61 @@ TEST(ATCSDriverTest, motorValuesNeedTheSetupArm)
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
 }
 
+TEST(ATCSDriverTest, propertyLabelsFitTheClient)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+
+    int checked = 0;
+    auto expectShort = [&checked](const char *property, const char *element, const char *label)
+    {
+        const std::string text = label != nullptr ? label : "";
+        EXPECT_LE(text.size(), 20u) << property << (element != nullptr ? std::string(" / ") + element : " property")
+                                    << " label '" << text << "' is " << text.size() << " characters";
+        ++checked;
+    };
+
+    for (const auto &prop : driver.getProperties())
+    {
+        const char *name = prop.getName();
+        if (name == nullptr)
+            continue;
+        if (std::strncmp(name, "ATCS_", 5) != 0 && std::strcmp(name, "HORIZONTAL_COORD") != 0)
+            continue;
+        expectShort(name, nullptr, prop.getLabel());
+        auto visit = [&](auto * view)
+        {
+            if (view == nullptr)
+                return;
+            for (int i = 0; i < view->count(); ++i)
+            {
+                const auto *item = view->at(static_cast<size_t>(i));
+                expectShort(name, item->getName(), item->getLabel());
+            }
+        };
+        switch (prop.getType())
+        {
+            case INDI_NUMBER:
+                visit(prop.getNumber());
+                break;
+            case INDI_TEXT:
+                visit(prop.getText());
+                break;
+            case INDI_SWITCH:
+                visit(prop.getSwitch());
+                break;
+            case INDI_LIGHT:
+                visit(prop.getLight());
+                break;
+            default:
+                break;
+        }
+    }
+    EXPECT_GT(checked, 80);
+}
+
 int main(int argc, char **argv)
 {
     // Never read or write the user's real ~/.indi driver configuration.
