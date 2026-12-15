@@ -348,8 +348,9 @@ bool ATCS::updateProperties()
         DriftTrimNP[0].fill("DRIFT_X", "RA/X arcsec/min", "%g", -2000, 2000, 0.001, 0);
         DriftTrimNP[1].fill("DRIFT_Y", "DEC/Y arcsec/min", "%g", -2000, 2000, 0.001, 0);
         DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
-        DriftNoteTP[0].fill("TEXT", "Result", "Enter a drift, then Set.");
-        DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
+        DriftNoteTP[0].fill("X", "X", "-");
+        DriftNoteTP[1].fill("Y", "Y", "-");
+        DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result (Set Motors to write)", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
 
         ControllerTP[0].fill("ID", "Controller", "");
         ControllerTP.fill(dev, "ATCS_CONTROLLER", "Controller", TAB_ATCS, IP_RO, 60, IPS_IDLE);
@@ -728,6 +729,7 @@ bool ATCS::updateProperties()
         deleteProperty(DriftNoteTP);
         stepsStaged_[0] = false;
         stepsStaged_[1] = false;
+        stepsStageAlert_ = false;
         deleteProperty(ControllerTP);
         deleteProperty(LinkTP);
         deleteProperty(MessageTP);
@@ -1982,6 +1984,7 @@ bool ATCS::Disconnect()
 {
     stepsStaged_[0] = false;
     stepsStaged_[1] = false;
+    stepsStageAlert_ = false;
     publishStagedNote();
     shutdownLink();
     link_.reset();
@@ -3334,30 +3337,56 @@ bool ATCS::controllerVerifyBlocksSteps()
     return false;
 }
 
-void ATCS::publishDriftNote(const std::string &text, IPState state)
+void ATCS::publishStagedNote()
 {
-    if (!propsDefined_ || DriftNoteTP.count() < 1)
+    if (!propsDefined_ || DriftNoteTP.count() < 2)
         return;
-    DriftNoteTP[0].setText(text.c_str());
+    const char *axisName[2] = {"X", "Y"};
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (!stepsStaged_[axis])
+        {
+            DriftNoteTP[axis].setText("-");
+            continue;
+        }
+        const std::string text = atcl::formatStepsStageLine(axisName[axis], stepsStagedFrom_[axis], stepsStagedTo_[axis]);
+        DriftNoteTP[axis].setText(text.c_str());
+    }
+    if (!stepsStaged_[0] && !stepsStaged_[1])
+        stepsStageAlert_ = false;
+    const IPState state = (!stepsStaged_[0] && !stepsStaged_[1]) ? IPS_IDLE
+                          : (stepsStageAlert_ ? IPS_ALERT : IPS_BUSY);
     DriftNoteTP.setState(state);
     DriftNoteTP.apply();
 }
 
-void ATCS::publishStagedNote()
+bool ATCS::messageWritesStagedSteps(double values[], char *names[], int n) const
 {
-    if (!stepsStaged_[0] && !stepsStaged_[1])
+    for (int k = 0; k < n; ++k)
     {
-        publishDriftNote("Enter a drift, then Set.", IPS_IDLE);
-        return;
+        if (names[k] == nullptr)
+            continue;
+        int axis = -1;
+        if (std::strcmp(names[k], "STEPS_X") == 0)
+            axis = 0;
+        else if (std::strcmp(names[k], "STEPS_Y") == 0)
+            axis = 1;
+        if (axis < 0 || !stepsStaged_[axis])
+            continue;
+        long long submitted = 0;
+        if (!atcl::isWholeSteps(values[k], submitted))
+            continue;
+        if (submitted == controllerSteps(axis))
+            return true;
     }
-    publishDriftNote(atcl::formatStepsStageText(stepsStaged_[0], stepsStagedFrom_[0], stepsStagedTo_[0],
-                     stepsStaged_[1], stepsStagedFrom_[1], stepsStagedTo_[1]), IPS_BUSY);
+    return false;
 }
 
 void ATCS::clearStepsStage()
 {
     stepsStaged_[0] = false;
     stepsStaged_[1] = false;
+    stepsStageAlert_ = false;
     publishStagedNote();
 }
 
@@ -3437,6 +3466,7 @@ bool ATCS::handleDriftTrim(double values[], char *names[], int n)
         return true;
     }
 
+    stepsStageAlert_ = false;
     for (int axis = 0; axis < 2; ++axis)
     {
         stepsStaged_[axis] = change[axis];
@@ -3590,6 +3620,12 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 np.setState(IPS_ALERT);
                 np.apply();
                 LOGF_WARN("%s not changed. %s", atcl::kSetupGroups[g].label, why);
+                if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_MOTOR_VALUES") == 0
+                        && messageWritesStagedSteps(values, names, n))
+                {
+                    stepsStageAlert_ = true;
+                    publishStagedNote();
+                }
                 return true;
             }
             double previous[64] {};
@@ -3615,9 +3651,11 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             np.update(values, names, n);
             bool stepsChanged = false;
             bool stepsRejected = false;
+            bool refusedStagedNow = false;
             bool otherChanged = false;
             long long stepsFrom[2] = {0, 0};
             bool stepsAxis[2] = {false, false};
+            bool stepsFromStage[2] = {false, false};
             for (int i = 0; i < count; ++i)
             {
                 const atcl::SetupField &field = atcl::kSetupFields[atcl::kSetupGroups[g].begin + i];
@@ -3635,13 +3673,17 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 std::string why;
                 const long long current = static_cast<long long>(std::llround(previous[i]));
                 const char *motion = nullptr;
+                bool stagedTarget = false;
                 if (!atcl::isWholeSteps(rawIn[axis], submitted))
                     why = "Steps/rev must be a whole number.";
                 else
                 {
                     long long target = submitted;
                     if (submitted == current && stepsStaged_[axis])
+                    {
                         target = stepsStagedTo_[axis];
+                        stagedTarget = true;
+                    }
                     else if (submitted == current)
                         continue;
                     if (atcl::explainStepsProposal(current, target, why) && stepsMotionAllowed(motion) && !verifyPending_)
@@ -3650,6 +3692,7 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                         stepsChanged = true;
                         stepsAxis[axis] = true;
                         stepsFrom[axis] = current;
+                        stepsFromStage[axis] = stagedTarget;
                         continue;
                     }
                     if (why.empty() && motion != nullptr)
@@ -3664,12 +3707,19 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                     LOGF_ERROR("Steps/rev %s not changed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
                     np[i].setValue(previous[i]);
                     stepsRejected = true;
+                    if (stagedTarget)
+                    {
+                        stepsStageAlert_ = true;
+                        refusedStagedNow = true;
+                    }
                 }
             }
             if (!stepsChanged && !otherChanged)
             {
                 np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
                 np.apply();
+                if (stepsStageAlert_)
+                    publishStagedNote();
                 return true;
             }
             if (!applySetupGroup(g, previous))
@@ -3679,6 +3729,11 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 np.setState(IPS_ALERT);
                 np.apply();
                 LOG_ERROR("A setup value was rejected. The previous values are restored.");
+                if (stepsFromStage[0] || stepsFromStage[1])
+                {
+                    stepsStageAlert_ = true;
+                    publishStagedNote();
+                }
                 return true;
             }
             if (stepsChanged)
@@ -3695,8 +3750,12 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                     LOGF_WARN("%s", warning.c_str());
                     stepsStaged_[axis] = false;
                 }
+                if (!refusedStagedNow)
+                    stepsStageAlert_ = false;
                 publishStagedNote();
             }
+            else if (stepsStageAlert_)
+                publishStagedNote();
             np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();
             if (!stepsChanged)

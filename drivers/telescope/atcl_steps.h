@@ -106,31 +106,11 @@ inline std::string formatGroupedInteger(long long value)
     return text;
 }
 
-/* One short line for the stage text box. Detail stays in the log. */
-inline std::string formatStepsStageText(bool changeX, long long fromX, long long toX,
-                                        bool changeY, long long fromY, long long toY)
+/* Staged count first, then the controller's current count. One axis, under 40 characters. */
+inline std::string formatStepsStageLine(const char *axis, long long current, long long staged)
 {
-    std::string line;
-    auto append = [&line](const char *axis, long long from, long long to)
-    {
-        const double pct = from == 0 ? 0.0
-                           : (static_cast<double>(to) - static_cast<double>(from)) * 100.0
-                           / static_cast<double>(from);
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "%s staged %s -> %s (%+.3f%%)", axis,
-                      formatGroupedInteger(from).c_str(), formatGroupedInteger(to).c_str(), pct);
-        if (!line.empty())
-            line += ". ";
-        line += buf;
-    };
-    if (changeX)
-        append("X", fromX, toX);
-    if (changeY)
-        append("Y", fromY, toY);
-    if (line.empty())
-        return "Enter a drift, then Set.";
-    line += ". Press Set on Motors to write.";
-    return line;
+    return std::string("Staged ") + axis + ": " + formatGroupedInteger(staged) + " (now "
+           + formatGroupedInteger(current) + ")";
 }
 
 inline std::string formatDriftStagedLog(bool changeX, long long toX, bool changeY, long long toY)
