@@ -346,12 +346,12 @@ bool ATCS::updateProperties()
            from IPS_ALERT. */
         EstopSP.fill(dev, "ATCS_ESTOP", "KILL ALL MOTION", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_ALERT);
 
-        VerifyTextTP[0].fill("TEXT", "Prompt", "");
+        VerifyTextTP[0].fill("TEXT", "Prompt from Controller", "");
         VerifyTextTP.fill(dev, "ATCS_VERIFY_TEXT", "Verify Prompt", TAB_ATCS, IP_RO, 60, IPS_IDLE);
         VerifyActionSP[0].fill("OK", "OK", ISS_OFF);
         VerifyActionSP[1].fill("CANCEL", "Cancel", ISS_OFF);
         VerifyActionSP.fill(dev, "ATCS_VERIFY_ACTION", "Verify Answer", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-        VerifyTimeoutNP[0].fill("TIMEOUT", "Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
+        VerifyTimeoutNP[0].fill("TIMEOUT", "Send Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
         VerifyTimeoutNP.fill(dev, "ATCS_VERIFY_TIMEOUT", "Verify Timeout", TAB_ATCS, IP_RW, 60, IPS_IDLE);
         /* Positive arcsec/min means the mount tracks fast. Set only stages the next count. */
         DriftTrimNP[0].fill("DRIFT_X", "RA/X arcsec/min", "%g", -2000, 2000, 0.001, 0);
