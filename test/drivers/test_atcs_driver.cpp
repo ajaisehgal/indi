@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "indilogger.h"
+#include "lilxml.h"
 #include "drivers/telescope/atcl_steps.h"
 #include "drivers/telescope/atcs_driver.h"
 
@@ -905,6 +906,109 @@ TEST(ATCSDriverTest, motorValuesNeedTheSetupArm)
     setMotorSteps(driver, 48500000, 48384000);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
+}
+
+bool deliverSnoop(ATCSUnderTest &driver, const std::string &xml)
+{
+    LilXML *lp = newLilXML();
+    char errmsg[MAXRBUF] = {0};
+    std::string buffer = xml;
+    XMLEle **nodes = parseXMLChunk(lp, buffer.data(), static_cast<int>(buffer.size()), errmsg);
+    if (nodes == nullptr)
+    {
+        delLilXML(lp);
+        return false;
+    }
+    for (int i = 0; nodes[i] != nullptr; i++)
+    {
+        driver.ISSnoopDevice(nodes[i]);
+        delXMLEle(nodes[i]);
+    }
+    free(nodes);
+    delLilXML(lp);
+    return true;
+}
+
+double publishedNumber(ATCSUnderTest &driver, const char *property, const char *element)
+{
+    auto np = driver.getNumber(property);
+    for (int i = 0; i < static_cast<int>(np.count()); ++i)
+    {
+        if (np[i].getName() != nullptr && std::strcmp(np[i].getName(), element) == 0)
+            return np[i].getValue();
+    }
+    return 0;
+}
+
+std::string publishedText(ATCSUnderTest &driver, const char *property, const char *element)
+{
+    auto tp = driver.getText(property);
+    for (int i = 0; i < static_cast<int>(tp.count()); ++i)
+    {
+        if (tp[i].getName() != nullptr && std::strcmp(tp[i].getName(), element) == 0)
+        {
+            const char *text = tp[i].getText();
+            return text != nullptr ? text : "";
+        }
+    }
+    return "";
+}
+
+TEST(ATCSDriverTest, gpsSnoopIsIgnoredAndDomeRemains)
+{
+    std::remove(configFile().c_str());
+    {
+        ATCSUnderTest driver;
+        EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_GPS"), "");
+        EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_DOME"), "Dome Simulator");
+        EXPECT_STREQ(driver.getSwitch("DOME_POLICY").getName(), "DOME_POLICY");
+
+        char gpsText[] = "External GPS";
+        char domeText[] = "Roof Dome";
+        char gpsName[] = "ACTIVE_GPS";
+        char domeName[] = "ACTIVE_DOME";
+        char *texts[] = {gpsText, domeText};
+        char *names[] = {gpsName, domeName};
+        ISNewText(driver.getDeviceName(), "ACTIVE_DEVICES", texts, names, 2);
+        EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_GPS"), "");
+        EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_DOME"), "Roof Dome");
+    }
+
+    {
+        std::ofstream config(configFile());
+        config << "<INDIDriver>\n";
+        config << "<newTextVector device='" << DEVICE_NAME << "' name='ACTIVE_DEVICES'>\n";
+        config << "  <oneText name='ACTIVE_GPS'>External GPS</oneText>\n";
+        config << "  <oneText name='ACTIVE_DOME'>Roof Dome</oneText>\n";
+        config << "</newTextVector>\n";
+        config << "</INDIDriver>\n";
+    }
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_GPS"), "");
+    EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_DOME"), "Roof Dome");
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    const double latitude = publishedNumber(driver, "GEOGRAPHIC_COORD", "LAT");
+    const std::string utc = publishedText(driver, "TIME_UTC", "UTC");
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='External GPS' name='GEOGRAPHIC_COORD' state='Ok'>"
+                             "<oneNumber name='LAT'>12.5</oneNumber>"
+                             "<oneNumber name='LONG'>34.5</oneNumber>"
+                             "<oneNumber name='ELEV'>100</oneNumber>"
+                             "</setNumberVector>"));
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setTextVector device='External GPS' name='TIME_UTC' state='Ok'>"
+                             "<oneText name='UTC'>2026-12-15T00:00:00</oneText>"
+                             "<oneText name='OFFSET'>0</oneText>"
+                             "</setTextVector>"));
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "GEOGRAPHIC_COORD", "LAT"), latitude);
+    EXPECT_EQ(publishedText(driver, "TIME_UTC", "UTC"), utc);
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setSwitchVector device='Roof Dome' name='DOME_PARK' state='Ok'>"
+                             "<oneSwitch name='PARK'>On</oneSwitch>"
+                             "</setSwitchVector>"));
+    std::remove(configFile().c_str());
 }
 
 TEST(ATCSDriverTest, propertyLabelsFitTheClient)

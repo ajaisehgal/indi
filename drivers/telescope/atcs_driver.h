@@ -46,6 +46,7 @@ class ATCS : public INDI::Telescope
         bool ISNewSwitch(const char *dev, const char *name, ISState *states, char *names[], int n) override;
         bool ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n) override;
         bool ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n) override;
+        bool ISSnoopDevice(XMLEle *root) override;
 
         bool Handshake() override;
         bool Connect() override;

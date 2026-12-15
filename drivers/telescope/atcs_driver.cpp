@@ -201,6 +201,15 @@ bool ATCS::initProperties()
     AddTrackMode("TRACK_CUSTOM", "Custom");
 
     INDI::Telescope::initProperties();
+    /* ActiveDeviceTP is a two-slot base member: index 0 is GPS and index 1 is Dome.
+       libindi 2.2.6 and current master both index those slots from initProperties,
+       ISNewText, ISSnoopDevice, and the dome lock, and operator[] uses vector::at.
+       Dropping the GPS element makes the dome slot out of range. Blank the name
+       instead. The controller's own GPS is ATCS_GPS, and ISSnoopDevice drops any
+       external GEOGRAPHIC_COORD or TIME_UTC, including one subscribed before this
+       blank from an older configuration. */
+    if (ActiveDeviceTP.count() > ACTIVE_GPS)
+        ActiveDeviceTP[ACTIVE_GPS].setText("");
     serialConnection->setDefaultBaudRate(Connection::Serial::B_115200);
     tcpConnection->setDefaultPort(atcl::kAtcpPort);
 
@@ -4603,10 +4612,38 @@ bool ATCS::writeNetworkText(INDI::PropertyText &tp, char *texts[], char *names[]
     return true;
 }
 
+bool ATCS::ISSnoopDevice(XMLEle *root)
+{
+    /* These two properties are the GPS snoops. Ignore them so an external GPS
+       cannot replace the controller clock or site. Dome park still reaches the base. */
+    if (root != nullptr)
+    {
+        const char *propName = findXMLAttValu(root, "name");
+        if (propName != nullptr && (std::strcmp(propName, "GEOGRAPHIC_COORD") == 0 || std::strcmp(propName, "TIME_UTC") == 0))
+            return true;
+    }
+    return INDI::Telescope::ISSnoopDevice(root);
+}
+
 bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n)
 {
     if (dev != nullptr && std::strcmp(dev, getDeviceName()) == 0)
     {
+        if (ActiveDeviceTP.isNameMatch(name))
+        {
+            ActiveDeviceTP.update(texts, names, n);
+            if (ActiveDeviceTP.count() > ACTIVE_GPS)
+                ActiveDeviceTP[ACTIVE_GPS].setText("");
+            ActiveDeviceTP.setState(IPS_OK);
+            ActiveDeviceTP.apply();
+            if (ActiveDeviceTP.count() > ACTIVE_DOME)
+            {
+                IDSnoopDevice(ActiveDeviceTP[ACTIVE_DOME].getText(), "DOME_PARK");
+                IDSnoopDevice(ActiveDeviceTP[ACTIVE_DOME].getText(), "DOME_SHUTTER");
+            }
+            saveConfig(ActiveDeviceTP);
+            return true;
+        }
         if (NetAddressTP.isNameMatch(name))
             return writeNetworkText(NetAddressTP, texts, names, n, "HSi4", false);
         if (NetSubnetTP.isNameMatch(name))
