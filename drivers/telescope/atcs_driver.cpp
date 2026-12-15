@@ -495,10 +495,10 @@ bool ATCS::updateProperties()
         AlignTypeSP.fill(dev, "ATCS_ALIGN_TYPE", "Alignment Type", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         CalBlockSP[0].fill("YES", "Yes", isYes(calBlocking_) ? ISS_ON : ISS_OFF);
         CalBlockSP[1].fill("NO", "No", isYes(calBlocking_) ? ISS_OFF : ISS_ON);
-        CalBlockSP.fill(dev, "ATCS_CAL_BLOCK", "Calibration Blocking", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+        CalBlockSP.fill(dev, "ATCS_CAL_BLOCK", "Cal Blocking", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         ConsistSP[0].fill("YES", "Yes", consistOn_ ? ISS_ON : ISS_OFF);
         ConsistSP[1].fill("NO", "No", consistOn_ ? ISS_OFF : ISS_ON);
-        ConsistSP.fill(dev, "ATCS_CONSISTENT_APPROACH", "Consistent Approach", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
+        ConsistSP.fill(dev, "ATCS_CONSISTENT_APPROACH", "Cons Approach", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
                        IPS_IDLE);
         ConsistDecSP[0].fill("North", "North", consistDec_ == "South" ? ISS_OFF : ISS_ON);
         ConsistDecSP[1].fill("South", "South", consistDec_ == "South" ? ISS_ON : ISS_OFF);
@@ -540,7 +540,7 @@ bool ATCS::updateProperties()
 
         AlignConfirmSP[0].fill("NO", "Not armed", ISS_ON);
         AlignConfirmSP[1].fill("ARM", "Arm void", ISS_OFF);
-        AlignConfirmSP.fill(dev, "ATCS_ALIGN_CONFIRM", "Void Alignment Arm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+        AlignConfirmSP.fill(dev, "ATCS_ALIGN_CONFIRM", "Void Align Arm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         AlignActionSP[0].fill("VOID", "Void alignment", ISS_OFF);
         AlignActionSP.fill(dev, "ATCS_ALIGN_ACTION", "Void Alignment", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
@@ -608,7 +608,7 @@ bool ATCS::updateProperties()
         /* Defined ahead of the setup groups so they head the Pointing tab. */
         PointingFileSP[0].fill("SAVE", "Save pointing parameters", ISS_OFF);
         PointingFileSP[1].fill("LOAD", "Load pointing parameters", ISS_OFF);
-        PointingFileSP.fill(dev, "ATCS_POINTING_FILE_ACTION", "Pointing Parameters", atcl::kPointingTab, IP_RW, ISR_ATMOST1,
+        PointingFileSP.fill(dev, "ATCS_POINTING_FILE_ACTION", "Pointing Params", atcl::kPointingTab, IP_RW, ISR_ATMOST1,
                             60, IPS_IDLE);
         defineProperty(PointingFileTP);
         defineProperty(PointingFileSP);
