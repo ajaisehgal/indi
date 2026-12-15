@@ -264,7 +264,7 @@ bool ATCS::initProperties()
     PointingFileTP[0].fill("PATH", "File", pointingPath_.c_str());
     PointingFileTP.fill(getDeviceName(), "ATCS_POINTING_FILE", "Pointing File", atcl::kPointingTab, IP_RW, 60, IPS_IDLE);
     SettingsFileTP[0].fill("PATH", "File", settingsPath_.c_str());
-    SettingsFileTP.fill(getDeviceName(), "ATCS_SETTINGS_FILE", "Settings File", TAB_ATCS, IP_RW, 60, IPS_IDLE);
+    SettingsFileTP.fill(getDeviceName(), "ATCS_SETTINGS_FILE", "Settings File", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
 
     /* Written to the controller only while USB is the live connection. The passcode is also kept
        locally so a later TCP connect can carry it. ATCL2_Client240605.xlsx has no getter for these. */
@@ -618,6 +618,13 @@ bool ATCS::updateProperties()
         SetupArmSP[1].fill("ARM", "Arm setup writes", ISS_OFF);
         SetupArmSP.fill(dev, "ATCS_SETUP_ARM", "Setup Arm", atcl::kSetupTab, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         defineProperty(SetupArmSP);
+        /* Immediately under Setup Arm. A full load still requires the arm. */
+        SettingsFileSP[0].fill("SAVE", "Save all settings", ISS_OFF);
+        SettingsFileSP[1].fill("LOAD", "Load all settings", ISS_OFF);
+        SettingsFileSP.fill(dev, "ATCS_SETTINGS_FILE_ACTION", "All Settings", atcl::kSetupTab, IP_RW, ISR_ATMOST1, 60,
+                            IPS_IDLE);
+        defineProperty(SettingsFileTP);
+        defineProperty(SettingsFileSP);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
@@ -692,11 +699,6 @@ bool ATCS::updateProperties()
         defineProperty(HomeConfirmSP);
         defineProperty(HomeDiscoverSP);
         defineProperty(LedNP);
-        SettingsFileSP[0].fill("SAVE", "Save all settings", ISS_OFF);
-        SettingsFileSP[1].fill("LOAD", "Load all settings", ISS_OFF);
-        SettingsFileSP.fill(dev, "ATCS_SETTINGS_FILE_ACTION", "All Settings", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-        defineProperty(SettingsFileTP);
-        defineProperty(SettingsFileSP);
         defineProperty(PecTrainedTP);
 
         for (int i = 0; i < 4; ++i)

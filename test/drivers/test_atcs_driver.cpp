@@ -1100,6 +1100,23 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
     EXPECT_STREQ(driver.getSwitch("ATCS_CAL_BLOCK").getLabel(), "Cal Blocking");
     EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getLabel(), "Pointing Params");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGN_CONFIRM").getLabel(), "Void Align Arm");
+    EXPECT_STREQ(driver.getText("ATCS_SETTINGS_FILE").getLabel(), "Settings File");
+    EXPECT_STREQ(driver.getText("ATCS_SETTINGS_FILE").getGroupName(), "ATCS Setup");
+    EXPECT_STREQ(driver.getSwitch("ATCS_SETTINGS_FILE_ACTION").getLabel(), "All Settings");
+    EXPECT_STREQ(driver.getSwitch("ATCS_SETTINGS_FILE_ACTION").getGroupName(), "ATCS Setup");
+    std::vector<std::string> setupOrder;
+    for (const auto &prop : driver.getProperties())
+    {
+        const char *group = prop.getGroupName();
+        const char *name = prop.getName();
+        if (group != nullptr && name != nullptr && std::strcmp(group, "ATCS Setup") == 0)
+            setupOrder.push_back(name);
+    }
+    ASSERT_GE(setupOrder.size(), 4u);
+    EXPECT_EQ(setupOrder[0], "ATCS_SETUP_ARM");
+    EXPECT_EQ(setupOrder[1], "ATCS_SETTINGS_FILE");
+    EXPECT_EQ(setupOrder[2], "ATCS_SETTINGS_FILE_ACTION");
+    EXPECT_EQ(setupOrder[3], "ATCS_MOTOR_VALUES");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
 }
