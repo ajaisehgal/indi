@@ -575,8 +575,9 @@ bool ATCS::updateProperties()
         LedNP[0].fill("LEVEL", "Level (0-8)", "%.0f", 0, 8, 1, ledBrightness_);
         LedNP.fill(dev, "ATCS_LED_BRIGHTNESS", "LED Brightness", TAB_ATCS, IP_RW, 60, IPS_IDLE);
 
-        PecTrainedLP[0].fill("TRAINED", "Trained", pecTrained_ == "Yes" ? IPS_OK : IPS_IDLE);
-        PecTrainedLP.fill(dev, "ATCS_PEC_TRAINED", "PEC Trained", MOTION_TAB, IPS_IDLE);
+        PecTrainedTP[0].fill("STATUS", "Status", "-");
+        PecTrainedTP.fill(dev, "ATCS_PEC_TRAINED", "PEC Training", MOTION_TAB, IP_RO, 60, IPS_IDLE);
+        publishPecTrained();
 
         defineProperty(EstopSP);
         defineProperty(VerifyTextTP);
@@ -696,7 +697,7 @@ bool ATCS::updateProperties()
         SettingsFileSP.fill(dev, "ATCS_SETTINGS_FILE_ACTION", "All Settings", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         defineProperty(SettingsFileTP);
         defineProperty(SettingsFileSP);
-        defineProperty(PecTrainedLP);
+        defineProperty(PecTrainedTP);
 
         for (int i = 0; i < 4; ++i)
         {
@@ -806,7 +807,7 @@ bool ATCS::updateProperties()
         deleteProperty(HomeConfirmSP);
         deleteProperty(HomeDiscoverSP);
         deleteProperty(LedNP);
-        deleteProperty(PecTrainedLP);
+        deleteProperty(PecTrainedTP);
     }
     return true;
 }
@@ -2249,6 +2250,25 @@ void ATCS::publishCoordinates()
     }
 }
 
+void ATCS::publishPecTrained()
+{
+    if (PecTrainedTP.count() < 1)
+        return;
+    const char *text = "-";
+    IPState state = IPS_IDLE;
+    if (isYes(pecTrained_))
+    {
+        text = "Trained";
+        state = IPS_OK;
+    }
+    else if (atcl::iequals(pecTrained_, "No"))
+        text = "Not trained";
+    PecTrainedTP[0].setText(text);
+    PecTrainedTP.setState(state);
+    if (propsDefined_)
+        PecTrainedTP.apply();
+}
+
 void ATCS::publishStatus()
 {
     if (!propsDefined_)
@@ -2335,8 +2355,7 @@ void ATCS::publishStatus()
     HomeTimeoutNP.setState(IPS_OK);
     HomeTimeoutNP.apply();
 
-    PecTrainedLP[0].setState(isYes(pecTrained_) ? IPS_OK : IPS_IDLE);
-    PecTrainedLP.apply();
+    publishPecTrained();
     if (isYes(pecEnabled_) != (getPECState() == PEC_ON))
         setPECState(isYes(pecEnabled_) ? PEC_ON : PEC_OFF);
 
@@ -4505,7 +4524,12 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             const bool on = PECStateSP[PEC_ON].getState() == ISS_ON;
             if (on && !isYes(pecTrained_))
             {
-                LOG_ERROR("PEC is not trained. Train it in Maestro. Playback was not enabled.");
+                LOG_ERROR("PEC is not trained. Playback was not enabled.");
+                /* setPECState does not redraw the switch when playback was already off. */
+                PECStateSP.reset();
+                PECStateSP[PEC_OFF].setState(ISS_ON);
+                PECStateSP.setState(IPS_OK);
+                PECStateSP.apply();
                 setPECState(PEC_OFF);
                 return true;
             }

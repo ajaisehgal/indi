@@ -107,6 +107,13 @@ class FakeATCS
             std::lock_guard<std::mutex> lock(m_Mutex);
             m_Pec = enabled;
             m_Trained = trained;
+            m_AnswerTrained = true;
+        }
+
+        void omitPecTrained()
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_AnswerTrained = false;
         }
 
         void setSlew(const std::string &slew, const std::string &viewIndex)
@@ -228,7 +235,7 @@ class FakeATCS
                     data = "PrimeTCS-Ui", isData = true;
                 else if (mnemonic == "MGpe")
                     data = m_Pec, isData = true;
-                else if (mnemonic == "MGpt")
+                else if (mnemonic == "MGpt" && m_AnswerTrained)
                     data = m_Trained, isData = true;
                 else if (mnemonic == "KGsl")
                     data = m_Slew, isData = true;
@@ -279,6 +286,7 @@ class FakeATCS
         bool m_Sequenced {false};
         std::string m_Pec {"No"};
         std::string m_Trained {"No"};
+        bool m_AnswerTrained {true};
         std::string m_Slew {"No"};
         std::string m_View {"3"};
         /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
@@ -1009,6 +1017,50 @@ TEST(ATCSDriverTest, gpsSnoopIsIgnoredAndDomeRemains)
                              "<oneSwitch name='PARK'>On</oneSwitch>"
                              "</setSwitchVector>"));
     std::remove(configFile().c_str());
+}
+
+void setPecPlayback(ATCSUnderTest &driver, bool on)
+{
+    ISState states[1] = {ISS_ON};
+    char element[8] = "PEC ON";
+    if (!on)
+        std::snprintf(element, sizeof(element), "PEC OFF");
+    char *names[1] = {element};
+    ISNewSwitch(driver.getDeviceName(), "PEC", states, names, 1);
+}
+
+TEST(ATCSDriverTest, pecTrainingText)
+{
+    FakeATCS untrained;
+    ASSERT_FALSE(untrained.port().empty());
+    ATCSUnderTest off;
+    ASSERT_TRUE(off.connectTo(untrained.port()));
+    EXPECT_EQ(publishedText(off, "ATCS_PEC_TRAINED", "STATUS"), "Not trained");
+    EXPECT_EQ(off.getText("ATCS_PEC_TRAINED").getState(), IPS_IDLE);
+    EXPECT_STREQ(off.getText("ATCS_PEC_TRAINED").getLabel(), "PEC Training");
+    untrained.clear();
+    setPecPlayback(off, true);
+    EXPECT_EQ(countMnemonic(untrained.commands(), "MSpe"), 0);
+    EXPECT_FALSE(off.publishedPecOn());
+
+    FakeATCS trained;
+    ASSERT_FALSE(trained.port().empty());
+    trained.setPec("No", "Yes");
+    ATCSUnderTest on;
+    ASSERT_TRUE(on.connectTo(trained.port()));
+    EXPECT_EQ(publishedText(on, "ATCS_PEC_TRAINED", "STATUS"), "Trained");
+    EXPECT_EQ(on.getText("ATCS_PEC_TRAINED").getState(), IPS_OK);
+
+    FakeATCS unknown;
+    ASSERT_FALSE(unknown.port().empty());
+    unknown.omitPecTrained();
+    ATCSUnderTest unread;
+    ASSERT_TRUE(unread.connectTo(unknown.port()));
+    EXPECT_EQ(publishedText(unread, "ATCS_PEC_TRAINED", "STATUS"), "-");
+    EXPECT_EQ(unread.getText("ATCS_PEC_TRAINED").getState(), IPS_IDLE);
+    unknown.clear();
+    setPecPlayback(unread, true);
+    EXPECT_EQ(countMnemonic(unknown.commands(), "MSpe"), 0);
 }
 
 TEST(ATCSDriverTest, propertyLabelsFitTheClient)
