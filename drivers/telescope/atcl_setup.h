@@ -85,8 +85,8 @@ inline constexpr SetupField kSetupFields[] =
     {"ATCS_ENCODERS", "CORR_X", "Track-lock corr X", "EGax", "ESax", SetupKind::Integer, 0, 10},
     {"ATCS_ENCODERS", "CORR_Y", "Track-lock corr Y", "EGay", "ESay", SetupKind::Integer, 0, 10},
     {"ATCS_ENCODERS", "CADENCE", "Track-lock cadence", "EGac", "ESac", SetupKind::Integer, 1, 1000},
-    {"ATCS_ENCODERS", "ERR_LIMIT", "Lock error limit", "EGel", "ESel", SetupKind::Integer, 0, 10000},
-    {"ATCS_ENCODERS", "AFTER_GOTO", "Lock after GoTo", "EGtg", "EStg", SetupKind::YesNo, 0, 1},
+    {"ATCS_ENCODERS", "ERR_LIMIT", "Track-lock error limit", "EGel", "ESel", SetupKind::Integer, 0, 10000},
+    {"ATCS_ENCODERS", "AFTER_GOTO", "Track lock after GoTo", "EGtg", "EStg", SetupKind::YesNo, 0, 1},
     {"ATCS_ENCODERS", "DISABLE_Y", "Disable Y track lock", "EGts", "ESts", SetupKind::YesNo, 0, 1},
 
     {"ATCS_BACKLASH", "ENABLE_X", "Enabled X", "MGbx", "MSbx", SetupKind::YesNo, 0, 1},
