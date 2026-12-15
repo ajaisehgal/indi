@@ -1090,6 +1090,10 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
     EXPECT_STREQ(driver.getSwitch("ATCS_CONSISTENT_DEC").getLabel(), "Approach Dec");
     EXPECT_STREQ(driver.getNumber("ATCS_CONSISTENT_OFFSET").getLabel(), "Approach Offset");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM").getLabel(), "Discover Confirm");
+    EXPECT_STREQ(driver.getSwitch("ATCS_CONSISTENT_APPROACH").getLabel(), "Cons Approach");
+    EXPECT_STREQ(driver.getSwitch("ATCS_CAL_BLOCK").getLabel(), "Cal Blocking");
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getLabel(), "Pointing Params");
+    EXPECT_STREQ(driver.getSwitch("ATCS_ALIGN_CONFIRM").getLabel(), "Void Align Arm");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
 }
