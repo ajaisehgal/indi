@@ -340,7 +340,8 @@ class ATCSUnderTest : public ATCS
         using ATCS::publishedMotorValueSteps;
         using ATCS::publishedMotorState;
         using ATCS::publishedDrift;
-        using ATCS::publishedDriftNote;
+        using ATCS::publishedDriftResult;
+        using ATCS::publishedDriftResultState;
 };
 
 std::string configFile()
@@ -539,8 +540,10 @@ TEST(ATCSDriverTest, driftTrimMathRoundsFastTrackingDown)
     const long long fromNight = atcl::stepsForRateError(48384000LL, atcl::rateErrorFromDriftArcsecPerMin(4.787234));
     EXPECT_EQ(48128695LL, fromNight);
 
-    const std::string stage = atcl::formatStepsStageText(true, 48384000LL, 48128695LL, false, 0, 0);
-    EXPECT_EQ(stage, "X staged 48,384,000 -> 48,128,695 (-0.528%). Press Set on Motors to write.");
+    const std::string stage = atcl::formatStepsStageLine("X", 48384000LL, 48128695LL);
+    EXPECT_EQ(stage, "Staged X: 48,128,695 (now 48,384,000)");
+    EXPECT_LE(stage.size(), 40u);
+    EXPECT_EQ(atcl::formatStepsStageLine("Y", 48384000LL, 48191235LL), "Staged Y: 48,191,235 (now 48,384,000)");
     EXPECT_EQ(atcl::formatDriftStagedLog(true, 48128695LL, false, 0),
               "Drift trim staged X 48,128,695. Press Set on Motors to write.");
 
@@ -659,8 +662,9 @@ TEST(ATCSDriverTest, driftTrimComputesUntilStepsSet)
     setDrift(driver, fast, 0);
     EXPECT_DOUBLE_EQ(driver.publishedDrift(0), 0);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
-    const std::string note = driver.publishedDriftNote();
-    EXPECT_EQ(note, atcl::formatStepsStageText(true, 48384000LL, 48191235LL, false, 0, 0)) << note;
+    EXPECT_EQ(driver.publishedDriftResult(0), atcl::formatStepsStageLine("X", 48384000LL, 48191235LL));
+    EXPECT_EQ(driver.publishedDriftResult(1), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
 
     armSetup(driver);
@@ -670,7 +674,9 @@ TEST(ATCSDriverTest, driftTrimComputesUntilStepsSet)
     ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wrote[0].param, "48191235");
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48191235);
-    EXPECT_EQ(driver.publishedDriftNote(), "Enter a drift, then Set.");
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResult(1), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_IDLE);
     EXPECT_TRUE(readBackAfterSet(mount.commands(), "MSsx", "MGsx")) << describe(mount.commands());
 }
 
@@ -685,12 +691,13 @@ TEST(ATCSDriverTest, driftTrimReplacesInsteadOfStacking)
     driver.TrackState = INDI::Telescope::SCOPE_PARKED;
     mount.clear();
 
-    const std::string expected = atcl::formatStepsStageText(true, 48384000LL, 48128695LL, false, 0, 0);
+    const std::string expected = atcl::formatStepsStageLine("X", 48384000LL, 48128695LL);
     setDrift(driver, 4.787234, 0);
-    EXPECT_EQ(driver.publishedDriftNote(), expected);
+    EXPECT_EQ(driver.publishedDriftResult(0), expected);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
     setDrift(driver, 4.787234, 0);
-    EXPECT_EQ(driver.publishedDriftNote(), expected);
+    EXPECT_EQ(driver.publishedDriftResult(0), expected);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
 
@@ -715,7 +722,9 @@ TEST(ATCSDriverTest, driftTrimDecAxis)
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsy"), 0);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(1), 48384000);
-    EXPECT_EQ(driver.publishedDriftNote(), atcl::formatStepsStageText(false, 0, 0, true, 48384000LL, 48191235LL));
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResult(1), atcl::formatStepsStageLine("Y", 48384000LL, 48191235LL));
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
 
     armSetup(driver);
     setMotorSteps(driver, 48384000, 48384000);
@@ -728,7 +737,9 @@ TEST(ATCSDriverTest, driftTrimDecAxis)
     mount.clear();
     setDrift(driver, 0.06 * atcl::kSiderealArcsecPerMin, 0);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    EXPECT_EQ(driver.publishedDriftNote(), "Enter a drift, then Set.");
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResult(1), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_IDLE);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
 }
 
@@ -748,7 +759,8 @@ TEST(ATCSDriverTest, typedStepsWinOverTheStage)
     ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wrote[0].param, "48500000");
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48500000);
-    EXPECT_EQ(driver.publishedDriftNote(), "Enter a drift, then Set.");
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_IDLE);
 
     mount.clear();
     setMotorSteps(driver, 48500000, 48384000);
@@ -765,9 +777,12 @@ TEST(ATCSDriverTest, zeroDriftClearsTheStage)
     mount.clear();
 
     setDrift(driver, 4.787234, 0);
-    EXPECT_NE(driver.publishedDriftNote().find("X staged"), std::string::npos);
+    EXPECT_NE(driver.publishedDriftResult(0).find("Staged X:"), std::string::npos);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
     setDrift(driver, 0, 0);
-    EXPECT_EQ(driver.publishedDriftNote(), "Enter a drift, then Set.");
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResult(1), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_IDLE);
 
     armSetup(driver);
     setMotorSteps(driver, 48384000, 48384000);
@@ -787,7 +802,9 @@ TEST(ATCSDriverTest, motorsSetAppliesOnlySubmittedStagedAxes)
 
     const double fast = 0.004 * atcl::kSiderealArcsecPerMin;
     setDrift(driver, fast, fast);
-    EXPECT_NE(driver.publishedDriftNote().find("Y staged"), std::string::npos);
+    EXPECT_EQ(driver.publishedDriftResult(0), atcl::formatStepsStageLine("X", 48384000LL, 48191235LL));
+    EXPECT_EQ(driver.publishedDriftResult(1), atcl::formatStepsStageLine("Y", 48384000LL, 48191235LL));
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
 
     double value = 48384000;
     char element[] = "STEPS_X";
@@ -797,8 +814,9 @@ TEST(ATCSDriverTest, motorsSetAppliesOnlySubmittedStagedAxes)
     ASSERT_EQ(wroteX.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wroteX[0].param, "48191235");
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsy"), 0);
-    EXPECT_NE(driver.publishedDriftNote().find("Y staged"), std::string::npos);
-    EXPECT_EQ(driver.publishedDriftNote().find("X staged"), std::string::npos);
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_NE(driver.publishedDriftResult(1).find("Staged Y:"), std::string::npos);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
 
     mount.clear();
     setMotorSteps(driver, 48191235, 48384000);
@@ -806,7 +824,9 @@ TEST(ATCSDriverTest, motorsSetAppliesOnlySubmittedStagedAxes)
     const std::vector<AtclCommand> wroteY = matching(mount.commands(), {"MSsy"});
     ASSERT_EQ(wroteY.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wroteY[0].param, "48191235");
-    EXPECT_EQ(driver.publishedDriftNote(), "Enter a drift, then Set.");
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResult(1), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_IDLE);
 }
 
 TEST(ATCSDriverTest, disconnectClearsTheStage)
@@ -817,7 +837,8 @@ TEST(ATCSDriverTest, disconnectClearsTheStage)
     ASSERT_TRUE(driver.connectTo(mount.port()));
     driver.TrackState = INDI::Telescope::SCOPE_PARKED;
     setDrift(driver, 4.787234, 0);
-    EXPECT_NE(driver.publishedDriftNote().find("X staged"), std::string::npos);
+    EXPECT_NE(driver.publishedDriftResult(0).find("Staged X:"), std::string::npos);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
 
     ASSERT_TRUE(driver.Disconnect());
     ASSERT_TRUE(driver.connectTo(mount.port()));
@@ -826,8 +847,50 @@ TEST(ATCSDriverTest, disconnectClearsTheStage)
     mount.clear();
     setMotorSteps(driver, 48384000, 48384000);
     EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
-    EXPECT_EQ(driver.publishedDriftNote(), "Enter a drift, then Set.");
+    EXPECT_EQ(driver.publishedDriftResult(0), "-");
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_IDLE);
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
+}
+
+TEST(ATCSDriverTest, stagedMotorsWriteRefusedShowsAlert)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    mount.clear();
+
+    setDrift(driver, 0.004 * atcl::kSiderealArcsecPerMin, 0);
+    const std::string staged = atcl::formatStepsStageLine("X", 48384000LL, 48191235LL);
+    EXPECT_EQ(driver.publishedDriftResult(0), staged);
+    EXPECT_EQ(driver.publishedDriftResult(1), "-");
+    EXPECT_LE(staged.size(), 40u);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
+
+    setMotorSteps(driver, 48384000, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_EQ(driver.publishedDriftResult(0), staged);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_ALERT);
+
+    armSetup(driver);
+    driver.TrackState = INDI::Telescope::SCOPE_TRACKING;
+    mount.clear();
+    setMotorSteps(driver, 48384000, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_EQ(driver.publishedDriftResult(0), staged);
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_ALERT);
+
+    driver.TrackState = INDI::Telescope::SCOPE_PARKED;
+    setDrift(driver, 4.787234, 0);
+    EXPECT_EQ(driver.publishedDriftResult(0), atcl::formatStepsStageLine("X", 48384000LL, 48128695LL));
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
+
+    mount.clear();
+    setMotorSteps(driver, 51287040, 48384000);
+    EXPECT_EQ(countMnemonic(mount.commands(), "MSsx"), 0);
+    EXPECT_EQ(driver.publishedDriftResult(0), atcl::formatStepsStageLine("X", 48384000LL, 48128695LL));
+    EXPECT_EQ(driver.publishedDriftResultState(), IPS_BUSY);
 }
 
 TEST(ATCSDriverTest, motorValuesNeedTheSetupArm)

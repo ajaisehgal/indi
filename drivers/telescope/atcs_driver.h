@@ -140,8 +140,8 @@ class ATCS : public INDI::Telescope
         long long controllerSteps(int axis) const;
         void clearDriftInput(IPState state);
         bool controllerVerifyBlocksSteps();
-        void publishDriftNote(const std::string &text, IPState state);
         void publishStagedNote();
+        bool messageWritesStagedSteps(double values[], char *names[], int n) const;
         void clearStepsStage();
         void readBackSteps();
         bool handleDriftTrim(double values[], char *names[], int n);
@@ -259,6 +259,7 @@ class ATCS : public INDI::Telescope
         bool verifyPending_ = false;
         /* Pending steps/rev from Drift Trim. Motors Set writes these when that axis was not edited. */
         bool stepsStaged_[2] {};
+        bool stepsStageAlert_ {};
         long long stepsStagedFrom_[2] {};
         long long stepsStagedTo_[2] {};
         bool atPark_ = false;
@@ -371,7 +372,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch EncPolXSP {2};
         INDI::PropertySwitch EncPolYSP {2};
         INDI::PropertyNumber DriftTrimNP {2};
-        INDI::PropertyText DriftNoteTP {1};
+        INDI::PropertyText DriftNoteTP {2};
         INDI::PropertyNumber MotorNP {2};
         INDI::PropertyNumber VelocityNP {6};
         INDI::PropertyNumber GuideRateNP {1};
@@ -449,9 +450,13 @@ class ATCS : public INDI::Telescope
         {
             return DriftTrimNP[index].getValue();
         }
-        std::string publishedDriftNote() const
+        std::string publishedDriftResult(int axis) const
         {
-            const char *text = DriftNoteTP[0].getText();
+            const char *text = DriftNoteTP[axis].getText();
             return text != nullptr ? text : "";
+        }
+        IPState publishedDriftResultState() const
+        {
+            return DriftNoteTP.getState();
         }
 };
