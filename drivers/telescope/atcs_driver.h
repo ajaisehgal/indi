@@ -142,6 +142,7 @@ class ATCS : public INDI::Telescope
         void clearDriftInput(IPState state);
         bool controllerVerifyBlocksSteps();
         void publishStagedNote();
+        void publishPecTrained();
         bool messageWritesStagedSteps(double values[], char *names[], int n) const;
         void clearStepsStage();
         void readBackSteps();
@@ -248,7 +249,7 @@ class ATCS : public INDI::Telescope
         std::string homeError_ = "No";
         std::string calBlocking_ = "No";
         std::string pecEnabled_ = "No";
-        std::string pecTrained_ = "No";
+        std::string pecTrained_;
         std::string viewMode_ = "PanRA/Dec";
         std::string viewInvert_ = "No";
         std::string viewMirror_ = "No";
@@ -417,7 +418,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch HomeDiscoverSP {1};
         INDI::PropertyNumber LedNP {1};
         INDI::PropertySwitch HomeConfirmSP {2};
-        INDI::PropertyLight PecTrainedLP {1};
+        INDI::PropertyText PecTrainedTP {1};
 
         enum
         {
