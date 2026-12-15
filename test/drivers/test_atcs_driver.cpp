@@ -561,8 +561,12 @@ TEST(ATCSDriverTest, driftTrimMathRoundsFastTrackingDown)
     EXPECT_EQ(startup.find("7560"), std::string::npos);
 
     const std::string changed = atcl::formatStepsChangedWarning("X", 48384000LL, 48128695LL);
-    EXPECT_NE(changed.find("The controller keeps this value across power cycles."), std::string::npos) << changed;
-    EXPECT_NE(changed.find("Re-sync before the next GoTo."), std::string::npos) << changed;
+    EXPECT_EQ(changed, "Steps/rev X changed from 48,384,000 to 48,128,695. The controller keeps this value "
+                       "across power cycles. Alignment was cleared; align on a star before the next GoTo.");
+    EXPECT_EQ(atcl::formatStepsChangedWarning("Y", 48384000LL, 48191235LL),
+              "Steps/rev Y changed from 48,384,000 to 48,191,235. The controller keeps this value "
+              "across power cycles. Alignment was cleared; align on a star before the next GoTo.");
+    EXPECT_EQ(changed.find("Re-sync"), std::string::npos) << changed;
     EXPECT_EQ(changed.find("flash"), std::string::npos) << changed;
     EXPECT_EQ(changed.find("Maestro"), std::string::npos) << changed;
 }
@@ -627,6 +631,8 @@ TEST(ATCSDriverTest, stepsPerRevParkedSetReadsBack)
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(1), 48384000);
     EXPECT_DOUBLE_EQ(driver.publishedStatusSteps(0), 48191235);
     EXPECT_EQ(driver.publishedMotorState(), IPS_OK);
+    EXPECT_GE(countMnemonic(after, "AGas"), 1) << describe(after);
+    EXPECT_STREQ(driver.getText("ATCS_ALIGNMENT")[0].getText(), "NotAligned");
 }
 
 TEST(ATCSDriverTest, stepsPerRevRangeIntegerAndFivePercent)

@@ -3778,6 +3778,7 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                     LOGF_WARN("%s", warning.c_str());
                     stepsStaged_[axis] = false;
                 }
+                refreshAlignState();
                 if (!refusedStagedNow)
                     stepsStageAlert_ = false;
                 publishStagedNote();

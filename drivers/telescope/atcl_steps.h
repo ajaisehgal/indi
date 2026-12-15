@@ -133,7 +133,8 @@ inline std::string formatStepsChangedWarning(const char *axis, long long from, l
 {
     return std::string("Steps/rev ") + axis + " changed from " + formatGroupedInteger(from) + " to "
            + formatGroupedInteger(to)
-           + ". The controller keeps this value across power cycles. Re-sync before the next GoTo.";
+           + ". The controller keeps this value across power cycles. "
+           + "Alignment was cleared; align on a star before the next GoTo.";
 }
 
 /* Fills why and returns false when the proposal must not be sent. */
