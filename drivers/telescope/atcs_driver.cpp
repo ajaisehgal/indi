@@ -625,6 +625,28 @@ bool ATCS::updateProperties()
                             IPS_IDLE);
         defineProperty(SettingsFileTP);
         defineProperty(SettingsFileSP);
+        static const char *quickLabel[atcl::kQuickKeyCount] =
+        {
+            "Quick Key 1 (Q)", "Quick Key 2", "Quick Key 3", "Quick Key 4",
+            "Quick Key 5", "Quick Key 6", "Quick Key 7"
+        };
+        for (int k = 0; k < atcl::kQuickKeyCount; ++k)
+        {
+            QuickKeySP[k].resize(0);
+            const int selected = atcl::quickKeyIndex(quickKey_[k].c_str());
+            for (int f = 0; f < atcl::kQuickKeyFunctionCount; ++f)
+            {
+                INDI::WidgetSwitch node;
+                node.fill(atcl::kQuickKeyFunctions[f], atcl::kQuickKeyFunctions[f],
+                          f == selected ? ISS_ON : ISS_OFF);
+                QuickKeySP[k].push(std::move(node));
+            }
+            char propName[24];
+            std::snprintf(propName, sizeof(propName), "ATCS_QUICK_KEY_%d", k + 1);
+            QuickKeySP[k].fill(dev, propName, quickLabel[k], atcl::kSetupTab, IP_RW, ISR_1OFMANY, 60,
+                               selected >= 0 ? IPS_OK : IPS_IDLE);
+            defineProperty(QuickKeySP[k]);
+        }
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
@@ -701,16 +723,7 @@ bool ATCS::updateProperties()
         defineProperty(LedNP);
         defineProperty(PecTrainedTP);
 
-        for (int i = 0; i < 4; ++i)
-        {
-            if (!viewVel_[i].empty())
-                SlewRateSP[i].setLabel(viewVel_[i].c_str());
-        }
-        if (!velMaxX_.empty())
-            SlewRateSP[4].setLabel(("Max " + velMaxX_).c_str());
-        else
-            SlewRateSP[4].setLabel("Max");
-        SlewRateSP.apply();
+        applyViewRateLabels();
 
         propsDefined_ = true;
         if (atPark_)
@@ -773,6 +786,8 @@ bool ATCS::updateProperties()
         deleteProperty(PointingFileSP);
         deleteProperty(SettingsFileTP);
         deleteProperty(SettingsFileSP);
+        for (int k = 0; k < atcl::kQuickKeyCount; ++k)
+            deleteProperty(QuickKeySP[k]);
         deleteProperty(SiteTP);
         deleteProperty(TimeStatusTP);
         deleteProperty(GpsTimeSP);
@@ -1255,6 +1270,22 @@ bool ATCS::readStaticConfig()
     const char *vels[] = {atcl::kGetViewVel1, atcl::kGetViewVel2, atcl::kGetViewVel3, atcl::kGetViewVel4};
     for (int i = 0; i < 4; ++i)
         take(vels[i], viewVel_[i]);
+    take(atcl::kGetCurrentViewVel, currentViewVel_);
+    for (int i = 0; i < atcl::kQuickKeyCount; ++i)
+    {
+        std::string raw;
+        take(atcl::kQuickKeyGet[i], raw);
+        if (atcl::quickKeyIndex(raw.c_str()) >= 0)
+            quickKey_[i] = raw;
+        else
+        {
+            quickKey_[i].clear();
+            if (!raw.empty())
+                LOGF_WARN("Quick Key %d is '%s', which is not a known function. Nothing is selected.", i + 1, raw.c_str());
+            else
+                LOGF_WARN("Quick Key %d was not read.", i + 1);
+        }
+    }
     take(atcl::kGetVelMaxX, velMaxX_);
     take(atcl::kGetVelMaxY, velMaxY_);
 
@@ -2868,6 +2899,51 @@ bool ATCS::SetDefaultPark()
     return false;
 }
 
+void ATCS::showQuickKey(int index, IPState state)
+{
+    if (!propsDefined_ || index < 0 || index >= atcl::kQuickKeyCount)
+        return;
+    QuickKeySP[index].reset();
+    const int selected = atcl::quickKeyIndex(quickKey_[index].c_str());
+    if (selected >= 0)
+        QuickKeySP[index][selected].setState(ISS_ON);
+    QuickKeySP[index].setState(state);
+    QuickKeySP[index].apply();
+}
+
+void ATCS::applyViewRateLabels()
+{
+    if (!SlewRateSP.isValid())
+        return;
+    /* Slots 0-3 are view rates 1-4 (KGv1..KGv4, selected with KScv). Slot 4 is slew (KSsl). */
+    for (int i = 0; i < 4 && i < static_cast<int>(SlewRateSP.count()); ++i)
+    {
+        if (auto label = atcl::formatViewRateLabel(viewVel_[i]))
+            SlewRateSP[i].setLabel(label->c_str());
+    }
+    if (SlewRateSP.count() > 4)
+    {
+        if (!velMaxX_.empty())
+            SlewRateSP[4].setLabel(("Max " + velMaxX_).c_str());
+        else
+            SlewRateSP[4].setLabel("Max");
+    }
+    int selected = -1;
+    if (isYes(slewHardware_) && SlewRateSP.count() > 4)
+        selected = 4;
+    else if (auto n = atcl::parseInteger(currentViewVel_))
+    {
+        if (*n >= 1 && *n <= 4)
+            selected = static_cast<int>(*n) - 1;
+    }
+    if (selected >= 0 && selected < static_cast<int>(SlewRateSP.count()))
+    {
+        SlewRateSP.reset();
+        SlewRateSP[selected].setState(ISS_ON);
+    }
+    SlewRateSP.apply();
+}
+
 bool ATCS::applySlewIndex(int index, bool allowUnalignedCap)
 {
     if (index < 0)
@@ -3929,6 +4005,58 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             if (tcpConnection != nullptr && getActiveConnection() == tcpConnection)
                 useControllerAddressForTcp();
             return ok;
+        }
+        for (int k = 0; k < atcl::kQuickKeyCount; ++k)
+        {
+            if (!propsDefined_ || !QuickKeySP[k].isNameMatch(name))
+                continue;
+            /* The controller keeps the assignment. A config load must not write it back. */
+            if (isConfigLoading())
+            {
+                showQuickKey(k, quickKey_[k].empty() ? IPS_IDLE : IPS_OK);
+                return true;
+            }
+            const std::string previous = quickKey_[k];
+            QuickKeySP[k].update(states, names, n);
+            const int index = QuickKeySP[k].findOnSwitchIndex();
+            if (index < 0 || index >= atcl::kQuickKeyFunctionCount)
+            {
+                showQuickKey(k, IPS_ALERT);
+                LOGF_ERROR("Quick Key %d was not changed. Select one function.", k + 1);
+                return true;
+            }
+            const char *value = atcl::kQuickKeyFunctions[index];
+            if (previous == value)
+            {
+                showQuickKey(k, IPS_OK);
+                return true;
+            }
+            if (!execOk(atcl::kQuickKeySet[k], value))
+            {
+                quickKey_[k] = previous;
+                showQuickKey(k, IPS_ALERT);
+                LOGF_ERROR("Quick Key %d was not changed.", k + 1);
+                return true;
+            }
+            std::string readback;
+            if (!readText(atcl::kQuickKeyGet[k], readback))
+            {
+                quickKey_[k].clear();
+                showQuickKey(k, IPS_ALERT);
+                LOGF_ERROR("Quick Key %d was written but the controller did not report it back.", k + 1);
+                return true;
+            }
+            if (atcl::quickKeyIndex(readback.c_str()) < 0)
+            {
+                quickKey_[k].clear();
+                showQuickKey(k, IPS_IDLE);
+                LOGF_WARN("Quick Key %d reported '%s', which is not a known function. Nothing is selected.",
+                          k + 1, readback.c_str());
+                return true;
+            }
+            quickKey_[k] = readback;
+            showQuickKey(k, IPS_OK);
+            return true;
         }
         if (AlignTypeSP.isNameMatch(name))
         {

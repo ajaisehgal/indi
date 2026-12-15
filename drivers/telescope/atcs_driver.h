@@ -24,6 +24,7 @@
 #pragma once
 
 #include "atcl_atcp.h"
+#include "atcl_commands.h"
 #include "atcl_session.h"
 #include "atcl_setup.h"
 
@@ -143,6 +144,8 @@ class ATCS : public INDI::Telescope
         bool controllerVerifyBlocksSteps();
         void publishStagedNote();
         void publishPecTrained();
+        void showQuickKey(int index, IPState state);
+        void applyViewRateLabels();
         bool messageWritesStagedSteps(double values[], char *names[], int n) const;
         void clearStepsStage();
         void readBackSteps();
@@ -300,8 +303,10 @@ class ATCS : public INDI::Telescope
         std::string refraction_;
         std::string gotoBlocksAg_ = "No";
         std::string viewVel_[4];
+        std::string currentViewVel_;
         std::string velMaxX_;
         std::string velMaxY_;
+        std::string quickKey_[atcl::kQuickKeyCount];
         std::string pointingPath_;
         std::string settingsPath_;
         int pollCount_ = 0;
@@ -419,6 +424,10 @@ class ATCS : public INDI::Telescope
         INDI::PropertyNumber LedNP {1};
         INDI::PropertySwitch HomeConfirmSP {2};
         INDI::PropertyText PecTrainedTP {1};
+        INDI::PropertySwitch QuickKeySP[atcl::kQuickKeyCount]
+        {
+            {0}, {0}, {0}, {0}, {0}, {0}, {0}
+        };
 
         enum
         {

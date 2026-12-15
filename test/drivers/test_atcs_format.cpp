@@ -96,6 +96,16 @@ TEST(Format, VelocitySecondsPercentMeridian)
     ASSERT_TRUE(accel);
     EXPECT_NEAR(*accel, 3600.0, 1e-6);
 
+    /* PrimeTCS-Ui 4.00.103 view rates: KSv1..KSv4. */
+    EXPECT_EQ(atcl::formatViewRateLabel("0.500000X").value_or(""), "0.5x");
+    EXPECT_EQ(atcl::formatViewRateLabel("1.000000amin/sec").value_or(""), "1′/s");
+    EXPECT_EQ(atcl::formatViewRateLabel("8.000000amin/sec").value_or(""), "8′/s");
+    EXPECT_EQ(atcl::formatViewRateLabel("45.00000amin/sec").value_or(""), "45′/s");
+    EXPECT_EQ(atcl::formatViewRateLabel("0.8deg/sec").value_or(""), "0.8°/s");
+    EXPECT_EQ(atcl::formatViewRateLabel("15.041067asec/sec").value_or(""), "15.041067″/s");
+    EXPECT_FALSE(atcl::formatViewRateLabel("N/A"));
+    EXPECT_FALSE(atcl::formatViewRateLabel("not-a-rate"));
+
     auto pct = atcl::parsePercent("042%");
     ASSERT_TRUE(pct);
     EXPECT_EQ(*pct, 42);

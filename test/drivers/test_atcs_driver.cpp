@@ -141,6 +141,19 @@ class FakeATCS
             m_Commands.clear();
         }
 
+        void setQuickKey(int index, const std::string &value)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            if (index >= 0 && index < 7)
+                m_Quick[index] = value;
+        }
+
+        void refuseMnemonic(const std::string &mnemonic)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Refuse = mnemonic;
+        }
+
     private:
         static void makeRaw(int fd)
         {
@@ -215,6 +228,7 @@ class FakeATCS
 
             std::string data;
             bool isData = false;
+            bool refused = false;
             {
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 m_Commands.push_back({mnemonic, param});
@@ -232,6 +246,14 @@ class FakeATCS
                     m_StepsX = param;
                 else if (mnemonic == "MSsy")
                     m_StepsY = param;
+                else if (mnemonic.size() == 4 && mnemonic.compare(0, 3, "KSq") == 0 && mnemonic[3] >= '1' &&
+                         mnemonic[3] <= '7')
+                {
+                    if (m_Refuse == mnemonic)
+                        refused = true;
+                    else
+                        m_Quick[mnemonic[3] - '1'] = param;
+                }
 
                 if (mnemonic == "QGps")
                     data = "No", isData = true;
@@ -265,9 +287,26 @@ class FakeATCS
                     data = m_StepsX, isData = true;
                 else if (mnemonic == "MGsy")
                     data = m_StepsY, isData = true;
+                else if (mnemonic.size() == 4 && mnemonic.compare(0, 3, "KGq") == 0 && mnemonic[3] >= '1' &&
+                         mnemonic[3] <= '7')
+                    data = m_Quick[mnemonic[3] - '1'], isData = !data.empty();
+                else if (mnemonic == "KGv1")
+                    data = m_ViewVel[0], isData = !data.empty();
+                else if (mnemonic == "KGv2")
+                    data = m_ViewVel[1], isData = !data.empty();
+                else if (mnemonic == "KGv3")
+                    data = m_ViewVel[2], isData = !data.empty();
+                else if (mnemonic == "KGv4")
+                    data = m_ViewVel[3], isData = !data.empty();
             }
 
-            if (isData)
+            if (refused)
+            {
+                const unsigned char nack = 0xA5;
+                if (write(m_Master, &nack, 1) < 0)
+                    return;
+            }
+            else if (isData)
             {
                 std::string reply = data;
                 if (echo != 0)
@@ -295,6 +334,10 @@ class FakeATCS
         bool m_AnswerTrained {true};
         std::string m_Slew {"No"};
         std::string m_View {"3"};
+        /* PrimeTCS-Ui 4.00.103 settings save: KSq1..7 and KSv1..4. */
+        std::string m_Quick[7] {"DriftToggle", "GoToLast", "Mark", "Return", "TimeStamp", "GoToAnchor", "CalFromEnc"};
+        std::string m_ViewVel[4] {"0.500000X", "1.000000amin/sec", "8.000000amin/sec", "45.00000amin/sec"};
+        std::string m_Refuse;
         /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
         std::string m_StepsX {"48,384,000"};
         std::string m_StepsY {"48,384,000"};
@@ -1118,13 +1161,82 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
         if (group != nullptr && name != nullptr && std::strcmp(group, "ATCS Setup") == 0)
             setupOrder.push_back(name);
     }
-    ASSERT_GE(setupOrder.size(), 4u);
+    ASSERT_GE(setupOrder.size(), 11u);
     EXPECT_EQ(setupOrder[0], "ATCS_SETUP_ARM");
     EXPECT_EQ(setupOrder[1], "ATCS_SETTINGS_FILE");
     EXPECT_EQ(setupOrder[2], "ATCS_SETTINGS_FILE_ACTION");
-    EXPECT_EQ(setupOrder[3], "ATCS_MOTOR_VALUES");
+    EXPECT_EQ(setupOrder[3], "ATCS_QUICK_KEY_1");
+    EXPECT_EQ(setupOrder[9], "ATCS_QUICK_KEY_7");
+    EXPECT_EQ(setupOrder[10], "ATCS_MOTOR_VALUES");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
+    EXPECT_STREQ(driver.getSwitch("ATCS_QUICK_KEY_1").getLabel(), "Quick Key 1 (Q)");
+    EXPECT_STREQ(driver.getSwitch("ATCS_QUICK_KEY_2").getLabel(), "Quick Key 2");
+    EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[0].getLabel(), "0.5x");
+    EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[1].getLabel(), "1′/s");
+    EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[2].getLabel(), "8′/s");
+    EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[3].getLabel(), "45′/s");
+    EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[4].getLabel(), "Max");
+}
+
+void selectQuickKey(ATCSUnderTest &driver, const char *property, const char *function)
+{
+    INDI::PropertySwitch sp = driver.getSwitch(property);
+    std::vector<ISState> states(sp.count(), ISS_OFF);
+    std::vector<char *> names(sp.count());
+    for (size_t i = 0; i < sp.count(); ++i)
+    {
+        names[i] = const_cast<char *>(sp[i].getName());
+        if (std::strcmp(names[i], function) == 0)
+            states[i] = ISS_ON;
+    }
+    ISNewSwitch(driver.getDeviceName(), property, states.data(), names.data(), static_cast<int>(names.size()));
+}
+
+TEST(ATCSDriverTest, quickKeyRoundTripDoesNotWriteOnConnect)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_GE(countMnemonic(mount.commands(), "KGq1"), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_1").findOnSwitchIndex(),
+              atcl::quickKeyIndex("DriftToggle"));
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_1").getState(), IPS_OK);
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_7").findOnSwitchIndex(),
+              atcl::quickKeyIndex("CalFromEnc"));
+
+    mount.clear();
+    selectQuickKey(driver, "ATCS_QUICK_KEY_1", "DriftToggle");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+
+    selectQuickKey(driver, "ATCS_QUICK_KEY_2", "GoToPark");
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"KSq2"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "GoToPark");
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "KSq2", "KGq2")) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_2").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_2").getState(), IPS_OK);
+
+    mount.clear();
+    FakeATCS unknown;
+    ASSERT_FALSE(unknown.port().empty());
+    unknown.setQuickKey(0, "NotAFunction");
+    ATCSUnderTest unread;
+    ASSERT_TRUE(unread.connectTo(unknown.port()));
+    EXPECT_EQ(unread.getSwitch("ATCS_QUICK_KEY_1").findOnSwitchIndex(), -1);
+    EXPECT_EQ(unread.getSwitch("ATCS_QUICK_KEY_1").getState(), IPS_IDLE);
+    EXPECT_EQ(countMnemonic(unknown.commands(), "KSq1"), 0);
+
+    mount.refuseMnemonic("KSq3");
+    mount.clear();
+    selectQuickKey(driver, "ATCS_QUICK_KEY_3", "Hunt");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq3"), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_3").getState(), IPS_ALERT);
+    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_3").findOnSwitchIndex(), atcl::quickKeyIndex("Mark"));
 }
 
 int main(int argc, char **argv)

@@ -58,6 +58,10 @@ std::optional<bool> parseFlag(std::string_view text);
    A bare trailing X is sidereal-rate multiples (15.041067 arcsec/s each). */
 std::optional<double> parseAngularRate(std::string_view text);
 
+/* Short label for a view-rate reply: "0.500000X" -> "0.5x", "1.000000amin/sec" -> "1′/s".
+   Nullopt when the text is not a rate, so the caller keeps the label it already has. */
+std::optional<std::string> formatViewRateLabel(std::string_view text);
+
 /* "NNN%" */
 std::optional<int> parsePercent(std::string_view text);
 

@@ -317,6 +317,56 @@ std::optional<double> parseAngularRate(std::string_view text)
     return *magnitude * scale;
 }
 
+std::optional<std::string> formatViewRateLabel(std::string_view text)
+{
+    std::string s = trim(text);
+    if (s.empty() || isNA(s))
+        return std::nullopt;
+
+    std::size_t i = 0;
+    if (s[0] == '+' || s[0] == '-')
+        ++i;
+    while (i < s.size())
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (std::isdigit(c) || s[i] == '.' || s[i] == ',')
+            ++i;
+        else
+            break;
+    }
+    auto magnitude = parseNumber(s.substr(0, i));
+    if (!magnitude)
+        return std::nullopt;
+
+    const std::string unit = lower(trim(s.substr(i)));
+    const char *suffix = nullptr;
+    if (unit == "x")
+        suffix = "x";
+    else if (unit.rfind("amin/sec", 0) == 0)
+        suffix = "′/s";
+    else if (unit.rfind("asec/sec", 0) == 0)
+        suffix = "″/s";
+    else if (unit.rfind("deg/sec", 0) == 0)
+        suffix = "°/s";
+    else
+        return std::nullopt;
+
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.6f", *magnitude);
+    std::string number = buf;
+    const std::size_t dot = number.find('.');
+    if (dot != std::string::npos)
+    {
+        while (!number.empty() && number.back() == '0')
+            number.pop_back();
+        if (!number.empty() && number.back() == '.')
+            number.pop_back();
+    }
+    if (!number.empty() && number[0] == '+')
+        number.erase(number.begin());
+    return number + suffix;
+}
+
 std::optional<int> parsePercent(std::string_view text)
 {
     std::string s = trim(text);
