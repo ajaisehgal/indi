@@ -92,16 +92,15 @@ ATCL_MNEM(kGetViewVel2, "KGv2");
 ATCL_MNEM(kGetViewVel3, "KGv3");
 ATCL_MNEM(kGetViewVel4, "KGv4");
 
-/* Quick Keys. Key 1 is the hand paddle's Q button. The value is the function
-   name with no separator (KSq1DriftToggle). The controller stores it. */
-inline constexpr const char *kQuickKeyGet[] = {"KGq1", "KGq2", "KGq3", "KGq4", "KGq5", "KGq6", "KGq7"};
-inline constexpr const char *kQuickKeySet[] = {"KSq1", "KSq2", "KSq3", "KSq4", "KSq5", "KSq6", "KSq7"};
-inline constexpr int kQuickKeyCount = 7;
+/* The hand paddle has one Q key. It is quick-key slot 1, stored on the controller
+   as KSq1 immediately followed by the function name (KSq1DriftToggle). */
+ATCL_MNEM(kGetQuickKey, "KGq1");
+ATCL_MNEM(kSetQuickKey, "KSq1");
 inline constexpr const char *kQuickKeyFunctions[] =
 {
-    "Nothing", "CalFromEnc", "CalFromLastGoTo", "DriftToggle", "FocusPulseToggle", "GoToAnchor",
-    "GoToLast", "GoToPark", "Hunt", "InvertToggle", "Mark", "MarkReturn", "MirrorToggle",
-    "Momentary1", "Momentary2", "Momentary3", "OneShot", "Return", "TimeStamp", "TrackLockOn",
+    "CalFromEnc", "CalFromLastGoTo", "DriftToggle", "FocusPulseToggle", "GoToAnchor", "GoToLast",
+    "GoToPark", "Hunt", "InvertToggle", "Mark", "MarkReturn", "MirrorToggle", "Momentary1",
+    "Momentary2", "Momentary3", "Nothing", "OneShot", "Return", "TimeStamp", "TrackLockOn",
     "Toggle1", "Toggle2", "Toggle3", "Wobble"
 };
 inline constexpr int kQuickKeyFunctionCount =

@@ -1161,17 +1161,16 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
         if (group != nullptr && name != nullptr && std::strcmp(group, "ATCS Setup") == 0)
             setupOrder.push_back(name);
     }
-    ASSERT_GE(setupOrder.size(), 11u);
+    ASSERT_GE(setupOrder.size(), 5u);
     EXPECT_EQ(setupOrder[0], "ATCS_SETUP_ARM");
     EXPECT_EQ(setupOrder[1], "ATCS_SETTINGS_FILE");
     EXPECT_EQ(setupOrder[2], "ATCS_SETTINGS_FILE_ACTION");
-    EXPECT_EQ(setupOrder[3], "ATCS_QUICK_KEY_1");
-    EXPECT_EQ(setupOrder[9], "ATCS_QUICK_KEY_7");
-    EXPECT_EQ(setupOrder[10], "ATCS_MOTOR_VALUES");
+    EXPECT_EQ(setupOrder[3], "ATCS_Q_KEY");
+    EXPECT_EQ(setupOrder[4], "ATCS_MOTOR_VALUES");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
-    EXPECT_STREQ(driver.getSwitch("ATCS_QUICK_KEY_1").getLabel(), "Quick Key 1 (Q)");
-    EXPECT_STREQ(driver.getSwitch("ATCS_QUICK_KEY_2").getLabel(), "Quick Key 2");
+    EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY").getLabel(), "Q Key");
+    EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY").getGroupName(), "ATCS Setup");
     EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[0].getLabel(), "0.5x");
     EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[1].getLabel(), "1′/s");
     EXPECT_STREQ(driver.getSwitch("TELESCOPE_SLEW_RATE")[2].getLabel(), "8′/s");
@@ -1193,7 +1192,7 @@ void selectQuickKey(ATCSUnderTest &driver, const char *property, const char *fun
     ISNewSwitch(driver.getDeviceName(), property, states.data(), names.data(), static_cast<int>(names.size()));
 }
 
-TEST(ATCSDriverTest, quickKeyRoundTripDoesNotWriteOnConnect)
+TEST(ATCSDriverTest, qKeyRoundTripDoesNotWriteOnConnect)
 {
     FakeATCS mount;
     ASSERT_FALSE(mount.port().empty());
@@ -1202,41 +1201,42 @@ TEST(ATCSDriverTest, quickKeyRoundTripDoesNotWriteOnConnect)
 
     EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
     EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KGq2"), 0);
     EXPECT_GE(countMnemonic(mount.commands(), "KGq1"), 1);
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_1").findOnSwitchIndex(),
-              atcl::quickKeyIndex("DriftToggle"));
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_1").getState(), IPS_OK);
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_7").findOnSwitchIndex(),
-              atcl::quickKeyIndex("CalFromEnc"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+    EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY")[atcl::quickKeyIndex("DriftToggle")].getName(), "DriftToggle");
 
     mount.clear();
-    selectQuickKey(driver, "ATCS_QUICK_KEY_1", "DriftToggle");
+    selectQuickKey(driver, "ATCS_Q_KEY", "DriftToggle");
     EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
 
-    selectQuickKey(driver, "ATCS_QUICK_KEY_2", "GoToPark");
-    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"KSq2"});
+    selectQuickKey(driver, "ATCS_Q_KEY", "GoToPark");
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"KSq1"});
     ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
     EXPECT_EQ(wrote[0].param, "GoToPark");
-    EXPECT_TRUE(readBackAfterSet(mount.commands(), "KSq2", "KGq2")) << describe(mount.commands());
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_2").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_2").getState(), IPS_OK);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "KSq1", "KGq1")) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
 
-    mount.clear();
     FakeATCS unknown;
     ASSERT_FALSE(unknown.port().empty());
     unknown.setQuickKey(0, "NotAFunction");
     ATCSUnderTest unread;
     ASSERT_TRUE(unread.connectTo(unknown.port()));
-    EXPECT_EQ(unread.getSwitch("ATCS_QUICK_KEY_1").findOnSwitchIndex(), -1);
-    EXPECT_EQ(unread.getSwitch("ATCS_QUICK_KEY_1").getState(), IPS_IDLE);
+    EXPECT_EQ(unread.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+    EXPECT_EQ(unread.getSwitch("ATCS_Q_KEY").getState(), IPS_IDLE);
     EXPECT_EQ(countMnemonic(unknown.commands(), "KSq1"), 0);
+    EXPECT_EQ(countMnemonic(unknown.commands(), "KGq2"), 0);
 
-    mount.refuseMnemonic("KSq3");
+    mount.refuseMnemonic("KSq1");
     mount.clear();
-    selectQuickKey(driver, "ATCS_QUICK_KEY_3", "Hunt");
-    EXPECT_EQ(countMnemonic(mount.commands(), "KSq3"), 1);
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_3").getState(), IPS_ALERT);
-    EXPECT_EQ(driver.getSwitch("ATCS_QUICK_KEY_3").findOnSwitchIndex(), atcl::quickKeyIndex("Mark"));
+    selectQuickKey(driver, "ATCS_Q_KEY", "Hunt");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
 }
 
 int main(int argc, char **argv)

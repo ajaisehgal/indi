@@ -144,7 +144,7 @@ class ATCS : public INDI::Telescope
         bool controllerVerifyBlocksSteps();
         void publishStagedNote();
         void publishPecTrained();
-        void showQuickKey(int index, IPState state);
+        void showQKey(IPState state);
         void applyViewRateLabels();
         bool messageWritesStagedSteps(double values[], char *names[], int n) const;
         void clearStepsStage();
@@ -306,7 +306,7 @@ class ATCS : public INDI::Telescope
         std::string currentViewVel_;
         std::string velMaxX_;
         std::string velMaxY_;
-        std::string quickKey_[atcl::kQuickKeyCount];
+        std::string qKey_;
         std::string pointingPath_;
         std::string settingsPath_;
         int pollCount_ = 0;
@@ -424,10 +424,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertyNumber LedNP {1};
         INDI::PropertySwitch HomeConfirmSP {2};
         INDI::PropertyText PecTrainedTP {1};
-        INDI::PropertySwitch QuickKeySP[atcl::kQuickKeyCount]
-        {
-            {0}, {0}, {0}, {0}, {0}, {0}, {0}
-        };
+        INDI::PropertySwitch QKeySP {0};
 
         enum
         {
