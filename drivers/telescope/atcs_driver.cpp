@@ -38,6 +38,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <vector>
 
 #include <sys/ioctl.h>
@@ -612,6 +613,7 @@ bool ATCS::updateProperties()
                             60, IPS_IDLE);
         defineProperty(PointingFileTP);
         defineProperty(PointingFileSP);
+        definePointingModel(dev);
         /* Motor, encoder, backlash, gearing, and hard-limit writes need this. It stays armed until
            it is switched off or the driver disconnects. */
         SetupArmSP[0].fill("NO", "Not armed", ISS_ON);
@@ -774,6 +776,21 @@ bool ATCS::updateProperties()
         deleteProperty(SetupArmSP);
         deleteProperty(PointingFileTP);
         deleteProperty(PointingFileSP);
+        deleteProperty(ModelCollectSP);
+        deleteProperty(ModelPointNP);
+        deleteProperty(ModelClearSP);
+        deleteProperty(ModelTermSP);
+        deleteProperty(ModelFitSP);
+        deleteProperty(ModelValueNP);
+        deleteProperty(ModelSigmaNP);
+        deleteProperty(ModelRmsNP);
+        deleteProperty(ModelWriteSP);
+        deleteProperty(ModelRevertSP);
+        deleteProperty(ModelBackupTP);
+        deleteProperty(ModelStatusTP);
+        deleteProperty(ModelFileTP);
+        deleteProperty(ModelCurrentNP);
+        collecting_ = false;
         deleteProperty(SettingsFileTP);
         deleteProperty(SettingsFileSP);
         deleteProperty(QKeySP);
@@ -1314,6 +1331,7 @@ bool ATCS::readStaticConfig()
     readGps();
     applySiteLocation();
     readSetup();
+    readModelCoefficients();
     return true;
 }
 
@@ -2729,6 +2747,19 @@ bool ATCS::Goto(double ra, double dec)
 
 bool ATCS::Sync(double ra, double dec)
 {
+    /* Collecting a pointing sample must not calibrate. A calibration resets the
+       index and spoils an all-sky model. Ekos still needs a successful sync. */
+    if (collecting_)
+    {
+        captureSolvedPoint(ra, dec);
+        haveSky_ = true;
+        ra_ = ra;
+        dec_ = dec;
+        NewRaDec(ra, dec);
+        EqNP.setState(IPS_OK);
+        EqNP.apply();
+        return true;
+    }
     refreshAlignState();
     std::string type;
     if (readText(atcl::kGetAlignType, type))
@@ -3994,6 +4025,81 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
                 useControllerAddressForTcp();
             return ok;
         }
+        if (propsDefined_ && ModelCollectSP.isNameMatch(name))
+        {
+            if (isConfigLoading())
+            {
+                ModelCollectSP.reset();
+                ModelCollectSP[0].setState(collecting_ ? ISS_ON : ISS_OFF);
+                ModelCollectSP[1].setState(collecting_ ? ISS_OFF : ISS_ON);
+                ModelCollectSP.setState(IPS_OK);
+                ModelCollectSP.apply();
+                return true;
+            }
+            ModelCollectSP.update(states, names, n);
+            const bool on = ModelCollectSP[0].getState() == ISS_ON;
+            if (!setCollecting(on))
+            {
+                ModelCollectSP.reset();
+                ModelCollectSP[1].setState(ISS_ON);
+                ModelCollectSP.setState(IPS_ALERT);
+                ModelCollectSP.apply();
+            }
+            return true;
+        }
+        if (propsDefined_ && ModelClearSP.isNameMatch(name))
+        {
+            ModelClearSP.reset();
+            modelPoints_.clear();
+            modelFitValid_ = false;
+            publishModelCounts();
+            publishModelReadout();
+            showModelStatus("Points cleared.", IPS_IDLE);
+            ModelClearSP.setState(IPS_OK);
+            ModelClearSP.apply();
+            return true;
+        }
+        if (propsDefined_ && ModelTermSP.isNameMatch(name))
+        {
+            ModelTermSP.update(states, names, n);
+            for (int i = 0; i < atcl::kAtcsTermCount + 4; ++i)
+            {
+                const bool on = ModelTermSP[static_cast<std::size_t>(i)].getState() == ISS_ON;
+                if (on && !modelOn_[i])
+                    modelForced_[i] = true;
+                if (!on)
+                    modelForced_[i] = false;
+                modelOn_[i] = on;
+            }
+            modelFitValid_ = false;
+            ModelTermSP.setState(IPS_OK);
+            ModelTermSP.apply();
+            return true;
+        }
+        if (propsDefined_ && ModelFitSP.isNameMatch(name))
+        {
+            ModelFitSP.reset();
+            fitPointing();
+            ModelFitSP.setState(modelFitValid_ ? IPS_OK : IPS_ALERT);
+            ModelFitSP.apply();
+            return true;
+        }
+        if (propsDefined_ && ModelWriteSP.isNameMatch(name))
+        {
+            ModelWriteSP.reset();
+            const bool ok = writePointingCoefficients();
+            ModelWriteSP.setState(ok ? IPS_OK : IPS_ALERT);
+            ModelWriteSP.apply();
+            return true;
+        }
+        if (propsDefined_ && ModelRevertSP.isNameMatch(name))
+        {
+            ModelRevertSP.reset();
+            const bool ok = revertPointingCoefficients();
+            ModelRevertSP.setState(ok ? IPS_OK : IPS_ALERT);
+            ModelRevertSP.apply();
+            return true;
+        }
         if (propsDefined_ && QKeySP.isNameMatch(name))
         {
             /* The controller keeps the assignment. A config load must not write it back. */
@@ -4828,7 +4934,705 @@ bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *nam
         tp.apply();
         return true;
     }
+    if (dev != nullptr && std::strcmp(dev, getDeviceName()) == 0 && propsDefined_ && ModelFileTP.isNameMatch(name))
+    {
+        ModelFileTP.update(texts, names, n);
+        ModelFileTP.setState(IPS_OK);
+        ModelFileTP.apply();
+        return true;
+    }
     return INDI::Telescope::ISNewText(dev, name, texts, names, n);
+}
+
+namespace
+{
+
+struct ModelCoeff
+{
+    const char *get;
+    const char *set;
+    double limit;
+    bool defaultOn;
+};
+
+/* Order matches atcl::AtcsTerm. IX and IY allow +/-1800 arcsec; the rest +/-900. */
+const ModelCoeff kModelCoeff[] =
+{
+    {"PGix", "PSix", 1800, true},
+    {"PGiy", "PSiy", 1800, true},
+    {"PGyx", "PSyx", 900, true},
+    {"PGoy", "PSoy", 900, true},
+    {"PGyd", "PSyd", 900, true},
+    {"PGsa", "PSsa", 900, true},
+    {"PGsh", "PSsh", 900, true},
+    {"PGff", "PSff", 900, true},
+    {"PGfs", "PSfs", 900, true},
+    {"PGft", "PSft", 900, true},
+    {"PGsx", "PSsx", 900, false},
+    {"PGsy", "PSsy", 900, false},
+    {"PGfl", "PSfl", 900, false},
+};
+
+const char *kHarmonicName[] = {"X1", "X2", "Y1", "Y2"};
+
+std::string modelStamp()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm utc {};
+    gmtime_r(&now, &utc);
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%Y%m%d-%H%M%S", &utc);
+    return buf;
+}
+
+std::string formatSigned3(double value)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%+.3f", value);
+    return buf;
+}
+
+} // namespace
+
+std::string ATCS::pointingDirectory() const
+{
+    const char *home = std::getenv("HOME");
+    const std::string root = home != nullptr && home[0] != '\0' ? home : "/tmp";
+    return root + "/.local/share/indi/atcs/pointing";
+}
+
+void ATCS::showModelStatus(const std::string &text, IPState state)
+{
+    if (!propsDefined_)
+        return;
+    ModelStatusTP[0].setText(text.c_str());
+    ModelStatusTP.setState(state);
+    ModelStatusTP.apply();
+}
+
+void ATCS::publishModelCounts()
+{
+    if (!propsDefined_)
+        return;
+    int used = 0;
+    int rejected = 0;
+    for (const atcl::PointingSample &sample : modelPoints_)
+    {
+        if (sample.used)
+            ++used;
+        else
+            ++rejected;
+    }
+    ModelPointNP[0].setValue(static_cast<double>(modelPoints_.size()));
+    ModelPointNP[1].setValue(used);
+    ModelPointNP[2].setValue(rejected);
+    ModelPointNP.setState(IPS_OK);
+    ModelPointNP.apply();
+}
+
+void ATCS::publishModelReadout()
+{
+    if (!propsDefined_)
+        return;
+    bool known = true;
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        ModelCurrentNP[static_cast<std::size_t>(i)].setValue(modelCurrent_[i]);
+        if (!modelCurrentKnown_[i])
+            known = false;
+        const atcl::SkyTerm sky = atcl::skyTermForAtcs(static_cast<atcl::AtcsTerm>(i));
+        const int skyIndex = static_cast<int>(sky);
+        const double value = modelFitValid_ && modelFit_.kept[skyIndex] ? modelFit_.atcs.v[i] : 0;
+        const double sigma = modelFitValid_ && modelFit_.kept[skyIndex] ? modelFit_.sigma[skyIndex] : 0;
+        ModelValueNP[static_cast<std::size_t>(i)].setValue(value);
+        ModelSigmaNP[static_cast<std::size_t>(i)].setValue(sigma);
+    }
+    ModelCurrentNP.setState(known ? IPS_OK : IPS_BUSY);
+    ModelCurrentNP.apply();
+    ModelValueNP.setState(modelFitValid_ ? IPS_OK : IPS_IDLE);
+    ModelValueNP.apply();
+    ModelSigmaNP.setState(modelFitValid_ ? IPS_OK : IPS_IDLE);
+    ModelSigmaNP.apply();
+    ModelRmsNP[0].setValue(modelFitValid_ ? modelFit_.rmsBefore : 0);
+    ModelRmsNP[1].setValue(modelFitValid_ ? modelFit_.rmsAfter : 0);
+    ModelRmsNP.setState(modelFitValid_ ? IPS_OK : IPS_IDLE);
+    ModelRmsNP.apply();
+    for (int i = 0; i < atcl::kAtcsTermCount + 4; ++i)
+        ModelTermSP[static_cast<std::size_t>(i)].setState(modelOn_[i] ? ISS_ON : ISS_OFF);
+    ModelTermSP.apply();
+}
+
+void ATCS::definePointingModel(const char *dev)
+{
+    if (!modelReady_)
+    {
+        for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+            modelOn_[i] = kModelCoeff[i].defaultOn;
+        modelReady_ = true;
+    }
+    ModelCollectSP[0].fill("ON", "On", collecting_ ? ISS_ON : ISS_OFF);
+    ModelCollectSP[1].fill("OFF", "Off", collecting_ ? ISS_OFF : ISS_ON);
+    ModelCollectSP.fill(dev, "ATCS_PM_COLLECT", "Collect Points", "Pointing Model", IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+    ModelPointNP[0].fill("TOTAL", "Total", "%.0f", 0, 100000, 1, 0);
+    ModelPointNP[1].fill("USED", "Used", "%.0f", 0, 100000, 1, 0);
+    ModelPointNP[2].fill("REJECTED", "Rejected", "%.0f", 0, 100000, 1, 0);
+    ModelPointNP.fill(dev, "ATCS_PM_POINTS", "Points", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    ModelClearSP[0].fill("CLEAR", "Clear", ISS_OFF);
+    ModelClearSP.fill(dev, "ATCS_PM_CLEAR", "Clear Points", "Pointing Model", IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        const char *code = atcl::atcsTermName(static_cast<atcl::AtcsTerm>(i));
+        ModelTermSP[static_cast<std::size_t>(i)].fill(code, code, modelOn_[i] ? ISS_ON : ISS_OFF);
+        ModelValueNP[static_cast<std::size_t>(i)].fill(code, code, "%.3f", -2000, 2000, 0, 0);
+        ModelSigmaNP[static_cast<std::size_t>(i)].fill(code, code, "%.3f", 0, 2000, 0, 0);
+        ModelCurrentNP[static_cast<std::size_t>(i)].fill(code, code, "%.3f", -2000, 2000, 0, modelCurrent_[i]);
+    }
+    for (int h = 0; h < 4; ++h)
+    {
+        const int slot = atcl::kAtcsTermCount + h;
+        const ISState state = modelOn_[slot] ? ISS_ON : ISS_OFF;
+        ModelTermSP[static_cast<std::size_t>(slot)].fill(kHarmonicName[h], kHarmonicName[h], state);
+    }
+    ModelTermSP.fill(dev, "ATCS_PM_TERMS", "Model Terms", "Pointing Model", IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+    ModelFitSP[0].fill("FIT", "Fit", ISS_OFF);
+    ModelFitSP.fill(dev, "ATCS_PM_FIT", "Fit Model", "Pointing Model", IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+    ModelValueNP.fill(dev, "ATCS_PM_VALUES", "Fit Values", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    ModelSigmaNP.fill(dev, "ATCS_PM_SIGMA", "Fit Sigma", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    ModelRmsNP[0].fill("BEFORE", "Before (\")", "%.2f", 0, 100000, 0, 0);
+    ModelRmsNP[1].fill("AFTER", "After (\")", "%.2f", 0, 100000, 0, 0);
+    ModelRmsNP.fill(dev, "ATCS_PM_RMS", "Residuals", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    ModelWriteSP[0].fill("WRITE", "Write", ISS_OFF);
+    ModelWriteSP.fill(dev, "ATCS_PM_WRITE", "Write Coeffs", "Pointing Model", IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+    ModelRevertSP[0].fill("REVERT", "Revert", ISS_OFF);
+    ModelRevertSP.fill(dev, "ATCS_PM_REVERT", "Revert Coeffs", "Pointing Model", IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+    ModelBackupTP[0].fill("TIME", "Time", backupPath_.empty() ? "" : backupPath_.c_str());
+    ModelBackupTP.fill(dev, "ATCS_PM_BACKUP", "Last Backup", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    ModelStatusTP[0].fill("TEXT", "Status", "Idle");
+    ModelStatusTP.fill(dev, "ATCS_PM_STATUS", "Model Status", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    ModelFileTP[0].fill("PATH", "CSV path", "");
+    ModelFileTP.fill(dev, "ATCS_PM_FILE", "Points File", "Pointing Model", IP_RW, 60, IPS_IDLE);
+    ModelCurrentNP.fill(dev, "ATCS_PM_CURRENT", "Current Coeffs", "Pointing Model", IP_RO, 60, IPS_IDLE);
+    defineProperty(ModelCollectSP);
+    defineProperty(ModelPointNP);
+    defineProperty(ModelClearSP);
+    defineProperty(ModelTermSP);
+    defineProperty(ModelFitSP);
+    defineProperty(ModelValueNP);
+    defineProperty(ModelSigmaNP);
+    defineProperty(ModelRmsNP);
+    defineProperty(ModelWriteSP);
+    defineProperty(ModelRevertSP);
+    defineProperty(ModelBackupTP);
+    defineProperty(ModelStatusTP);
+    defineProperty(ModelFileTP);
+    defineProperty(ModelCurrentNP);
+    publishModelCounts();
+    publishModelReadout();
+}
+
+void ATCS::readModelCoefficients()
+{
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        std::string raw;
+        if (!readText(kModelCoeff[i].get, raw))
+        {
+            modelCurrentKnown_[i] = false;
+            LOGF_WARN("Pointing coefficient %s was not read.", atcl::atcsTermName(static_cast<atcl::AtcsTerm>(i)));
+            continue;
+        }
+        auto value = atcl::parseWithUnit(raw);
+        if (!value)
+            value = atcl::parseNumber(raw);
+        if (!value)
+        {
+            modelCurrentKnown_[i] = false;
+            LOGF_WARN("Pointing coefficient %s reply '%s' is not a number.",
+                      atcl::atcsTermName(static_cast<atcl::AtcsTerm>(i)), raw.c_str());
+            continue;
+        }
+        modelCurrent_[i] = *value;
+        modelCurrentKnown_[i] = true;
+    }
+}
+
+void ATCS::saveSessionPoints() const
+{
+    if (pointsPath_.empty())
+        return;
+    std::ofstream out(pointsPath_, std::ios::binary | std::ios::trunc);
+    if (!out)
+    {
+        LOGF_WARN("Could not write points to %s.", pointsPath_.c_str());
+        return;
+    }
+    out << atcl::formatPointsCsv(modelPoints_);
+}
+
+bool ATCS::setCollecting(bool on)
+{
+    if (!on)
+    {
+        collecting_ = false;
+        if (!savedDc_.empty() && !execOk(atcl::kSetDyna, savedDc_))
+            LOGF_WARN("Dynamic correction was not restored to %s.", savedDc_.c_str());
+        else if (!savedDc_.empty())
+            LOGF_INFO("Dynamic correction restored to %s.", savedDc_.c_str());
+        savedDc_.clear();
+        if (propsDefined_)
+        {
+            ModelCollectSP.reset();
+            ModelCollectSP[1].setState(ISS_ON);
+            ModelCollectSP.setState(IPS_OK);
+            ModelCollectSP.apply();
+        }
+        showModelStatus("Collection stopped.", IPS_IDLE);
+        return true;
+    }
+    std::string align;
+    if (!readText(atcl::kGetAlignState, align) || align != "Complete")
+    {
+        showModelStatus("Collection needs a completed alignment.", IPS_ALERT);
+        LOG_ERROR("Point collection needs a completed alignment.");
+        return false;
+    }
+    if (const char *why = setupWriteBlocked(false))
+    {
+        showModelStatus(why, IPS_ALERT);
+        LOGF_ERROR("Point collection was not started. %s", why);
+        return false;
+    }
+    std::string dc;
+    if (!readText(atcl::kGetDyna, dc))
+    {
+        showModelStatus("Dynamic correction state was not read.", IPS_ALERT);
+        return false;
+    }
+    savedDc_ = dc;
+    if (isYes(dc) && !execOk(atcl::kSetDyna, "No"))
+    {
+        savedDc_.clear();
+        showModelStatus("Dynamic correction could not be turned off.", IPS_ALERT);
+        return false;
+    }
+    const std::string dir = pointingDirectory();
+    std::error_code error;
+    std::filesystem::create_directories(dir, error);
+    if (error)
+    {
+        if (isYes(savedDc_))
+            execOk(atcl::kSetDyna, savedDc_);
+        savedDc_.clear();
+        showModelStatus("Could not create the points directory.", IPS_ALERT);
+        return false;
+    }
+    pointsPath_ = dir + "/points-" + modelStamp() + ".csv";
+    modelPoints_.clear();
+    modelFitValid_ = false;
+    collecting_ = true;
+    saveSessionPoints();
+    publishModelCounts();
+    publishModelReadout();
+    if (propsDefined_)
+    {
+        ModelCollectSP.reset();
+        ModelCollectSP[0].setState(ISS_ON);
+        ModelCollectSP.setState(IPS_BUSY);
+        ModelCollectSP.apply();
+    }
+    showModelStatus("Collecting. Dynamic correction is off. Refraction is unchanged. Sync stores a point and does not calibrate.",
+                    IPS_BUSY);
+    LOGF_INFO("Pointing points file: %s", pointsPath_.c_str());
+    if (siteLat_ < 0)
+        LOG_WARN("Site latitude is south. Coefficient signs use the northern equatorial table.");
+    return true;
+}
+
+void ATCS::captureSolvedPoint(double solvedRa, double solvedDec)
+{
+    std::string agg1;
+    const bool gotSky = readText(atcl::kGetAgg1, agg1);
+    if (!loggedSkyReply_)
+    {
+        LOGF_INFO("Pointing coordinate reply (CGa1): %s", gotSky ? agg1.c_str() : "(no reply)");
+        loggedSkyReply_ = true;
+    }
+    const std::optional<atcl::SkyAggregate> sky = gotSky ? atcl::parseSkyAggregate(agg1) : std::nullopt;
+    if (!sky)
+    {
+        LOGF_WARN("Point not stored. CGa1 was not RA|Dec|HA|Alt|Az: %s", agg1.c_str());
+        showModelStatus("Last point was not stored. The coordinate reply was not understood.", IPS_BUSY);
+        return;
+    }
+    std::string agg2;
+    if (!readText(atcl::kGetAgg2, agg2))
+    {
+        LOG_WARN("Point not stored. Axial position was not read.");
+        return;
+    }
+    const std::optional<atcl::AxialAggregate> axial = atcl::parseAxialAggregate(agg2);
+    if (!axial)
+    {
+        LOGF_WARN("Point not stored. CGa2 was not understood: %s", agg2.c_str());
+        showModelStatus("Last point was not stored. The axial reply was not understood.", IPS_BUSY);
+        return;
+    }
+    std::string clock;
+    std::string lst;
+    if (!readText(atcl::kGetTimeAgg, clock) || !readText(atcl::kGetLst, lst))
+    {
+        LOG_WARN("Point not stored. Time or sidereal time was not read.");
+        return;
+    }
+    const std::optional<std::time_t> utc = atcl::utcFromTimeAggregate(clock, dateFormat_, siteTzHours_);
+    const std::optional<double> lstHours = atcl::parseSexagesimal(lst);
+    if (!utc || !lstHours)
+    {
+        LOGF_WARN("Point not stored. Time reply '%s' or sidereal reply '%s' was not understood.", clock.c_str(),
+                  lst.c_str());
+        return;
+    }
+    std::string dc;
+    std::string block;
+    readText(atcl::kGetDyna, dc);
+    readText(atcl::kGetCalBlocking, block);
+    atcl::PointingSample sample;
+    sample.utc = static_cast<double>(*utc);
+    sample.lstHours = *lstHours;
+    sample.solvedRaHours = solvedRa;
+    sample.solvedDecDeg = solvedDec;
+    sample.atcsRaHours = sky->raHours;
+    sample.atcsDecDeg = sky->decDeg;
+    sample.haHours = sky->haHours;
+    sample.altDeg = sky->altDeg;
+    sample.azDeg = sky->azDeg;
+    sample.axialXDeg = axial->xDeg;
+    sample.axialYDeg = axial->yDeg;
+    sample.orientation = axial->orientation;
+    sample.dcEnabled = isYes(dc);
+    sample.calBlocking = isYes(block);
+    sample.used = true;
+    modelPoints_.push_back(sample);
+    saveSessionPoints();
+    publishModelCounts();
+    showModelStatus("Point stored.", IPS_BUSY);
+}
+
+void ATCS::fitPointing()
+{
+    const std::string path = propsDefined_ ? atcl::trim(ModelFileTP[0].getText()) : std::string();
+    std::vector<atcl::PointingSample> samples = modelPoints_;
+    if (!path.empty())
+    {
+        std::ifstream in(path);
+        if (!in)
+        {
+            modelFitValid_ = false;
+            showModelStatus("Could not read the points file.", IPS_ALERT);
+            return;
+        }
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        std::string error;
+        auto loaded = atcl::parsePointsCsv(buffer.str(), error);
+        if (!loaded)
+        {
+            modelFitValid_ = false;
+            showModelStatus(error, IPS_ALERT);
+            return;
+        }
+        samples = *loaded;
+        modelPoints_ = samples;
+    }
+    if (samples.size() < 4)
+    {
+        modelFitValid_ = false;
+        showModelStatus("At least 4 points are required.", IPS_ALERT);
+        publishModelCounts();
+        return;
+    }
+    atcl::TermSelection selection;
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        const int sky = static_cast<int>(atcl::skyTermForAtcs(static_cast<atcl::AtcsTerm>(i)));
+        selection.enabled[sky] = modelOn_[i];
+        selection.forced[sky] = modelForced_[i];
+    }
+    selection.x1 = modelOn_[atcl::kAtcsTermCount];
+    selection.x2 = modelOn_[atcl::kAtcsTermCount + 1];
+    selection.y1 = modelOn_[atcl::kAtcsTermCount + 2];
+    selection.y2 = modelOn_[atcl::kAtcsTermCount + 3];
+    modelFit_ = atcl::fitPointingModel(samples, selection);
+    if (!modelFit_.ok)
+    {
+        modelFitValid_ = false;
+        showModelStatus(modelFit_.error, IPS_ALERT);
+        publishModelCounts();
+        return;
+    }
+    for (std::size_t i = 0; i < modelPoints_.size() && i < modelFit_.pointUsed.size(); ++i)
+        modelPoints_[i].used = modelFit_.pointUsed[i] != 0;
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        const int sky = static_cast<int>(atcl::skyTermForAtcs(static_cast<atcl::AtcsTerm>(i)));
+        if (!modelFit_.kept[sky] && !modelForced_[i])
+            modelOn_[i] = false;
+    }
+    modelFitValid_ = true;
+    saveSessionPoints();
+    publishModelCounts();
+    publishModelReadout();
+    std::string status = "Fit used " + std::to_string(modelFit_.used) + " points, rejected "
+                         + std::to_string(modelFit_.rejected) + ".";
+    for (const atcl::FitNote &note : modelFit_.notes)
+    {
+        status += " ";
+        status += note.term;
+        status += note.kept ? " kept: " : " not kept: ";
+        status += note.reason;
+        status += ".";
+        LOGF_WARN("Pointing term %s %s: %s", note.term.c_str(), note.kept ? "kept" : "not kept", note.reason.c_str());
+    }
+    showModelStatus(status, IPS_OK);
+}
+
+bool ATCS::writePointingCoefficients()
+{
+    if (const char *why = setupWriteBlocked(false))
+    {
+        showModelStatus(why, IPS_ALERT);
+        LOGF_ERROR("Coefficients were not written. %s", why);
+        return false;
+    }
+    if (!modelFitValid_)
+    {
+        showModelStatus("Fit the model before writing.", IPS_ALERT);
+        return false;
+    }
+    std::vector<int> send;
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        const int sky = static_cast<int>(atcl::skyTermForAtcs(static_cast<atcl::AtcsTerm>(i)));
+        if (!modelOn_[i] || !modelFit_.kept[sky])
+            continue;
+        if (!atcl::geometricInRange(static_cast<atcl::AtcsTerm>(i), modelFit_.atcs.v[i]))
+        {
+            showModelStatus(std::string(atcl::atcsTermName(static_cast<atcl::AtcsTerm>(i))) + " is outside the allowed range.",
+                            IPS_ALERT);
+            LOGF_ERROR("%s is outside the allowed range. Nothing was written.", atcl::atcsTermName(static_cast<atcl::AtcsTerm>(i)));
+            return false;
+        }
+        send.push_back(i);
+    }
+    const atcl::Harmonic *fittedHarm[4] =
+    {
+        &modelFit_.atcs.x1, &modelFit_.atcs.x2, &modelFit_.atcs.y1, &modelFit_.atcs.y2
+    };
+    const char *harmSetF[] = {"PX1f", "PX2f", "PY1f", "PY2f"};
+    const char *harmSetM[] = {"PX1m", "PX2m", "PY1m", "PY2m"};
+    const char *harmSetP[] = {"PX1p", "PX2p", "PY1p", "PY2p"};
+    const char *harmGetF[] = {"Px1f", "Px2f", "Py1f", "Py2f"};
+    const char *harmGetM[] = {"Px1m", "Px2m", "Py1m", "Py2m"};
+    const char *harmGetP[] = {"Px1p", "Px2p", "Py1p", "Py2p"};
+    bool writeHarm[4] = {false, false, false, false};
+    for (int h = 0; h < 4; ++h)
+    {
+        if (!modelOn_[atcl::kAtcsTermCount + h] || !fittedHarm[h]->present)
+            continue;
+        if (!atcl::harmonicInRange(fittedHarm[h]->frequency, fittedHarm[h]->magnitude, fittedHarm[h]->phaseDeg))
+        {
+            showModelStatus(std::string(kHarmonicName[h]) + " is outside the allowed range.", IPS_ALERT);
+            return false;
+        }
+        writeHarm[h] = true;
+    }
+    if (send.empty() && !writeHarm[0] && !writeHarm[1] && !writeHarm[2] && !writeHarm[3])
+    {
+        showModelStatus("No term from the last fit is selected.", IPS_ALERT);
+        return false;
+    }
+    const std::string dir = pointingDirectory();
+    std::error_code mkdirError;
+    std::filesystem::create_directories(dir, mkdirError);
+    std::vector<std::pair<std::string, std::string>> backup;
+    std::string dc;
+    if (!readText(atcl::kGetDyna, dc))
+    {
+        showModelStatus("Dynamic correction state was not read. Nothing was written.", IPS_ALERT);
+        return false;
+    }
+    backup.push_back({atcl::kSetDyna, dc});
+    for (int i = 0; i < atcl::kAtcsTermCount; ++i)
+    {
+        std::string raw;
+        if (!readText(kModelCoeff[i].get, raw))
+        {
+            showModelStatus(std::string("Could not read ") + kModelCoeff[i].get + ". Nothing was written.", IPS_ALERT);
+            return false;
+        }
+        backup.push_back({kModelCoeff[i].set, raw});
+    }
+    for (int h = 0; h < 4; ++h)
+    {
+        if (!writeHarm[h])
+            continue;
+        const char *getters[] = {harmGetF[h], harmGetM[h], harmGetP[h]};
+        const char *setters[] = {harmSetF[h], harmSetM[h], harmSetP[h]};
+        for (int part = 0; part < 3; ++part)
+        {
+            std::string raw;
+            if (!readText(getters[part], raw))
+            {
+                showModelStatus(std::string("Could not read ") + getters[part] + ". Nothing was written.", IPS_ALERT);
+                return false;
+            }
+            backup.push_back({setters[part], raw});
+        }
+    }
+    const std::string path = dir + "/backup-" + modelStamp() + ".txt";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << "# pointing coefficient backup\n# time " << modelStamp() << "\n";
+    for (const auto &line : backup)
+        out << line.first << " " << line.second << "\n";
+    out.close();
+    if (!out)
+    {
+        showModelStatus("Could not save the coefficient backup. Nothing was written.", IPS_ALERT);
+        return false;
+    }
+    backupPath_ = path;
+    if (propsDefined_)
+    {
+        ModelBackupTP[0].setText(path.c_str());
+        ModelBackupTP.apply();
+    }
+    auto restore = [this, &backup]()
+    {
+        for (const auto &line : backup)
+            execOk(line.first.c_str(), line.second);
+    };
+    for (int index : send)
+    {
+        const std::string text = formatSigned3(modelFit_.atcs.v[index]);
+        if (!execOk(kModelCoeff[index].set, text))
+        {
+            restore();
+            const std::string term = atcl::atcsTermName(static_cast<atcl::AtcsTerm>(index));
+            showModelStatus(term + " was rejected. The backup was restored.", IPS_ALERT);
+            return false;
+        }
+        std::string raw;
+        auto back = readText(kModelCoeff[index].get, raw) ? atcl::parseWithUnit(raw) : std::nullopt;
+        if (!back)
+            back = atcl::parseNumber(raw);
+        if (!back || std::fabs(*back - modelFit_.atcs.v[index]) > 0.05)
+        {
+            LOGF_WARN("Pointing coefficient %s read back '%s'.", kModelCoeff[index].get, raw.c_str());
+            restore();
+            showModelStatus(std::string(atcl::atcsTermName(static_cast<atcl::AtcsTerm>(index)))
+                            + " did not read back. The backup was restored.", IPS_ALERT);
+            return false;
+        }
+    }
+    for (int h = 0; h < 4; ++h)
+    {
+        if (!writeHarm[h])
+            continue;
+        const std::string frequency = std::to_string(fittedHarm[h]->frequency);
+        const std::string magnitude = formatSigned3(fittedHarm[h]->magnitude);
+        const std::string phase = formatSigned3(fittedHarm[h]->phaseDeg);
+        const char *setters[] = {harmSetF[h], harmSetM[h], harmSetP[h]};
+        const std::string values[] = {frequency, magnitude, phase};
+        for (int part = 0; part < 3; ++part)
+        {
+            if (!execOk(setters[part], values[part]))
+            {
+                restore();
+                showModelStatus(std::string(kHarmonicName[h]) + " was rejected. The backup was restored.", IPS_ALERT);
+                return false;
+            }
+        }
+    }
+    if (!execOk(atcl::kSetDyna, "Yes") || !readText(atcl::kGetDyna, dc) || !isYes(dc))
+    {
+        showModelStatus("Coefficients were written, but dynamic correction did not turn on.", IPS_ALERT);
+        readModelCoefficients();
+        publishModelReadout();
+        return false;
+    }
+    readModelCoefficients();
+    publishModelReadout();
+    showModelStatus("Coefficients written and dynamic correction turned on.", IPS_OK);
+    LOGF_INFO("Pointing backup: %s", path.c_str());
+    return true;
+}
+
+bool ATCS::revertPointingCoefficients()
+{
+    if (const char *why = setupWriteBlocked(false))
+    {
+        showModelStatus(why, IPS_ALERT);
+        return false;
+    }
+    std::string path = backupPath_;
+    if (path.empty())
+    {
+        std::error_code error;
+        std::string newest;
+        for (const auto &entry : std::filesystem::directory_iterator(pointingDirectory(), error))
+        {
+            const std::string name = entry.path().filename().string();
+            if (name.rfind("backup-", 0) == 0 && name > newest)
+            {
+                newest = name;
+                path = entry.path().string();
+            }
+        }
+    }
+    if (path.empty())
+    {
+        showModelStatus("No coefficient backup was found.", IPS_ALERT);
+        return false;
+    }
+    std::ifstream in(path);
+    if (!in)
+    {
+        showModelStatus("Could not read the coefficient backup.", IPS_ALERT);
+        return false;
+    }
+    std::string line;
+    int sent = 0;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == '#')
+            continue;
+        const std::size_t gap = line.find(' ');
+        if (gap == std::string::npos || gap != 4)
+            continue;
+        const std::string mnemonic = line.substr(0, 4);
+        const std::string value = line.substr(5);
+        if (!execOk(mnemonic.c_str(), value))
+        {
+            showModelStatus("Revert stopped. " + mnemonic + " was rejected.", IPS_ALERT);
+            return false;
+        }
+        ++sent;
+    }
+    if (sent == 0)
+    {
+        showModelStatus("The backup had no coefficients.", IPS_ALERT);
+        return false;
+    }
+    backupPath_ = path;
+    readModelCoefficients();
+    publishModelReadout();
+    if (propsDefined_)
+    {
+        ModelBackupTP[0].setText(path.c_str());
+        ModelBackupTP.apply();
+    }
+    showModelStatus("Coefficients restored from the backup.", IPS_OK);
+    return true;
 }
 
 static std::unique_ptr<ATCS> atcs(new ATCS());

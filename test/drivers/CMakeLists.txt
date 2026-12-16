@@ -398,6 +398,8 @@ ADD_EXECUTABLE(test_atcs
     test_atcs_align.cpp
     test_atcs_settings_file.cpp
     test_atcs_atcp.cpp
+    test_atcs_pointing.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_pointing.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_format.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_settings_file.cpp"
@@ -420,6 +422,7 @@ ADD_TEST(atcs_forbidden_commands
 ADD_EXECUTABLE(test_atcs_driver
     test_atcs_driver.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs_driver.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_pointing.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_atcp.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_format.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"

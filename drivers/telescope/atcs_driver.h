@@ -25,6 +25,7 @@
 
 #include "atcl_atcp.h"
 #include "atcl_commands.h"
+#include "atcl_pointing.h"
 #include "atcl_session.h"
 #include "atcl_setup.h"
 
@@ -146,6 +147,18 @@ class ATCS : public INDI::Telescope
         void publishPecTrained();
         void showQKey(IPState state);
         void applyViewRateLabels();
+        void definePointingModel(const char *dev);
+        void readModelCoefficients();
+        void publishModelReadout();
+        bool setCollecting(bool on);
+        void captureSolvedPoint(double solvedRa, double solvedDec);
+        void publishModelCounts();
+        void fitPointing();
+        bool writePointingCoefficients();
+        bool revertPointingCoefficients();
+        std::string pointingDirectory() const;
+        void saveSessionPoints() const;
+        void showModelStatus(const std::string &text, IPState state);
         bool messageWritesStagedSteps(double values[], char *names[], int n) const;
         void clearStepsStage();
         void readBackSteps();
@@ -307,6 +320,19 @@ class ATCS : public INDI::Telescope
         std::string velMaxX_;
         std::string velMaxY_;
         std::string qKey_;
+        bool collecting_ = false;
+        bool modelReady_ = false;
+        bool modelFitValid_ = false;
+        bool loggedSkyReply_ = false;
+        std::string savedDc_;
+        std::string pointsPath_;
+        std::string backupPath_;
+        std::vector<atcl::PointingSample> modelPoints_;
+        atcl::PointingFit modelFit_;
+        bool modelOn_[atcl::kAtcsTermCount + 4] {};
+        bool modelForced_[atcl::kAtcsTermCount + 4] {};
+        double modelCurrent_[atcl::kAtcsTermCount] {};
+        bool modelCurrentKnown_[atcl::kAtcsTermCount] {};
         std::string pointingPath_;
         std::string settingsPath_;
         int pollCount_ = 0;
@@ -425,6 +451,20 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch HomeConfirmSP {2};
         INDI::PropertyText PecTrainedTP {1};
         INDI::PropertySwitch QKeySP {0};
+        INDI::PropertySwitch ModelCollectSP {2};
+        INDI::PropertyNumber ModelPointNP {3};
+        INDI::PropertySwitch ModelClearSP {1};
+        INDI::PropertySwitch ModelTermSP {atcl::kAtcsTermCount + 4};
+        INDI::PropertySwitch ModelFitSP {1};
+        INDI::PropertyNumber ModelValueNP {atcl::kAtcsTermCount};
+        INDI::PropertyNumber ModelSigmaNP {atcl::kAtcsTermCount};
+        INDI::PropertyNumber ModelRmsNP {2};
+        INDI::PropertySwitch ModelWriteSP {1};
+        INDI::PropertySwitch ModelRevertSP {1};
+        INDI::PropertyText ModelBackupTP {1};
+        INDI::PropertyText ModelStatusTP {1};
+        INDI::PropertyText ModelFileTP {1};
+        INDI::PropertyNumber ModelCurrentNP {atcl::kAtcsTermCount};
 
         enum
         {

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #if defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
@@ -154,6 +155,12 @@ class FakeATCS
             m_Refuse = mnemonic;
         }
 
+        void setAlign(const std::string &state)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Align = state;
+        }
+
     private:
         static void makeRaw(int fd)
         {
@@ -270,7 +277,21 @@ class FakeATCS
                 else if (mnemonic == "KGcv")
                     data = m_View, isData = true;
                 else if (mnemonic == "AGas")
-                    data = "NotAligned", isData = true;
+                    data = m_Align, isData = true;
+                else if (mnemonic == "PGde")
+                    data = m_Dc, isData = true;
+                else if (mnemonic == "PSde")
+                    m_Dc = param;
+                else if (mnemonic == "AGcb")
+                    data = "No", isData = true;
+                else if (mnemonic == "CGa1")
+                    data = m_Sky, isData = true;
+                else if (mnemonic == "CGa2")
+                    data = m_Axial, isData = true;
+                else if (mnemonic == "TGta")
+                    data = "12:00:00|12:00:00|05:00:00|12/16/26|0", isData = true;
+                else if (mnemonic == "TGit")
+                    data = "05:00:00", isData = true;
                 else if (mnemonic == "RGtr")
                     data = "Drift", isData = true;
                 else if (mnemonic == "AGak")
@@ -338,6 +359,10 @@ class FakeATCS
         std::string m_Quick[7] {"DriftToggle", "GoToLast", "Mark", "Return", "TimeStamp", "GoToAnchor", "CalFromEnc"};
         std::string m_ViewVel[4] {"0.500000X", "1.000000amin/sec", "8.000000amin/sec", "45.00000amin/sec"};
         std::string m_Refuse;
+        std::string m_Align {"NotAligned"};
+        std::string m_Dc {"Yes"};
+        std::string m_Sky {"05:30:00.0|+30:00:00|01:00:00|+40:00:00|180:00:00"};
+        std::string m_Axial {"No|Primary|+12:00:00|+45:00:00|0asec/sec|0asec/sec"};
         /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
         std::string m_StepsX {"48,384,000"};
         std::string m_StepsY {"48,384,000"};
@@ -1237,6 +1262,49 @@ TEST(ATCSDriverTest, qKeyRoundTripDoesNotWriteOnConnect)
     EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
     EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
     EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+}
+
+TEST(ATCSDriverTest, collectSyncDoesNotCalibrate)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    mount.setAlign("Complete");
+    const char *home = std::getenv("HOME");
+    const std::string savedHome = home != nullptr ? home : "";
+    const std::string temp = "/tmp/atcs-pointing-home";
+    std::filesystem::remove_all(temp);
+    std::filesystem::create_directories(temp);
+    setenv("HOME", temp.c_str(), 1);
+
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.clear();
+
+    ISState collect[2] = {ISS_ON, ISS_OFF};
+    char on[] = "ON";
+    char off[] = "OFF";
+    char *collectNames[2] = {on, off};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_PM_COLLECT", collect, collectNames, 2);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSde"), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_PM_COLLECT").findOnSwitchIndex(), 0);
+
+    mount.clear();
+    ASSERT_TRUE(driver.Sync(5.5, 30.0));
+    EXPECT_EQ(countMnemonic(mount.commands(), "ACrn"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "AFcn"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "CStr"), 0);
+    EXPECT_GE(countMnemonic(mount.commands(), "CGa1"), 1);
+    EXPECT_GE(countMnemonic(mount.commands(), "CGa2"), 1);
+    EXPECT_EQ(driver.getNumber("ATCS_PM_POINTS")[0].getValue(), 1);
+
+    ISState stop[2] = {ISS_OFF, ISS_ON};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_PM_COLLECT", stop, collectNames, 2);
+    const std::vector<AtclCommand> restored = matching(mount.commands(), {"PSde"});
+    ASSERT_FALSE(restored.empty());
+    EXPECT_EQ(restored.back().param, "Yes");
+
+    if (!savedHome.empty())
+        setenv("HOME", savedHome.c_str(), 1);
 }
 
 int main(int argc, char **argv)

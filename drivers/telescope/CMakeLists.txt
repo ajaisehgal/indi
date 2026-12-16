@@ -303,11 +303,12 @@ install(TARGETS indi_mxhd_telescope RUNTIME DESTINATION bin)
 # ########## Astrometric ATCS ##############
 # atcs_version.h must not be named config.h. INDI already generates one.
 set(ATCS_VERSION_MAJOR 1)
-set(ATCS_VERSION_MINOR 16)
+set(ATCS_VERSION_MINOR 17)
 configure_file(atcs_version.h.cmake ${CMAKE_CURRENT_BINARY_DIR}/atcs_version.h)
 
 add_executable(indi_atcs_telescope
     atcs_driver.cpp
+    atcl_pointing.cpp
     atcl_atcp.cpp
     atcl_format.cpp
     atcl_session.cpp
